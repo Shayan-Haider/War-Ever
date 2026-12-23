@@ -51,6 +51,7 @@ local FLOOR_MATERIALS: { Types.MaterialId } = {
 
 local ROOF_MATERIALS: { Types.MaterialId } = {
 	"WoodPlank",
+	"WoodLog",
 	"ClayBrick",
 	"StoneBlock",
 	"IronIngot",

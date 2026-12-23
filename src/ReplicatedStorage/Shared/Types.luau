@@ -1,6 +1,6 @@
 --!strict
 -- src/ReplicatedStorage/Shared/Types.luau
--- Zero-import leaf type contract module for War-Ever (Prototypes 0.1 & 0.2).
+-- Zero-import leaf type contract module for War-Ever (Prototypes 0.1, 0.2 & 0.3).
 -- Compatible with the standard Roblox Studio --!strict solver and luau-lsp.
 
 -- === Prototype 0.1 Types ===
@@ -120,6 +120,53 @@ export type PlayerEconomySnapshot = {
 export type ActionResult = {
 	Success: boolean,
 	Message: string,
+}
+
+-- === Prototype 0.3 Unified Assembly & Structural Building Types ===
+
+export type Vec3Data = {
+	X: number,
+	Y: number,
+	Z: number,
+}
+
+export type AssemblyKind = "Structure" | "Unit"
+
+export type PlacedPartData = {
+	PartId: string,
+	AssemblyId: string,
+	ComponentId: ComponentId,
+	MaterialId: MaterialId,
+	RelPos: Vec3Data,
+	RelRot: Vec3Data, -- degrees (X, Y, Z)
+	Size: Vec3Data,
+	IsGrounded: boolean,
+	CurrentDurability: number,
+	MaxDurability: number,
+	OwnerUserId: number,
+}
+
+export type AssemblyData = {
+	AssemblyId: string,
+	Name: string,
+	Kind: AssemblyKind,
+	OwnerUserId: number,
+	Origin: Vec3Data,
+	Parts: { [string]: PlacedPartData },
+}
+
+export type StructuralCheckResult = {
+	Stable: boolean,
+	UnsupportedPartIds: { string },
+	Reason: string?,
+}
+
+export type BuildActionResult = {
+	Success: boolean,
+	Message: string,
+	PartId: string?,
+	AssemblyId: string?,
+	CollapsedCount: number?,
 }
 
 local Types = {}

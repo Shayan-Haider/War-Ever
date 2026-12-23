@@ -1,7 +1,7 @@
 --!strict
 -- src/StarterPlayer/StarterPlayerScripts/EconomyHUD.client.luau
--- Procedural dark HUD (Top Resource Bar, Tool Hotbar, Toast Banner, Workshop & Forge Modal)
--- for War-Ever (Prototype 0.2).
+-- Procedural dark HUD (Compact Collapsible Top Resource Bar, Tool Hotbar, Toast Banner, Workshop & Forge Modal)
+-- for War-Ever (Prototype 0.3.1).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -149,31 +149,54 @@ screenGui.IgnoreGuiInset = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
--- === 1. Top Resource Bar ===
+-- === 1. Compact Collapsible Top Resource Bar ===
 local topBar = Instance.new("Frame")
 topBar.Name = "TopResourceBar"
 topBar.AnchorPoint = Vector2.new(0.5, 0)
-topBar.Position = UDim2.new(0.5, 0, 0, 8)
-topBar.Size = UDim2.new(0, 740, 0, 70)
+topBar.Position = UDim2.new(0.5, 0, 0, 6)
+topBar.Size = UDim2.new(0, 0, 0, 36)
+topBar.AutomaticSize = Enum.AutomaticSize.X
 topBar.BackgroundColor3 = COLOR_BG_DARK
-topBar.BackgroundTransparency = 0.08
+topBar.BackgroundTransparency = 0.16
 topBar.BorderSizePixel = 0
 topBar.Parent = screenGui
 addCorner(topBar, 10)
-addStroke(topBar, COLOR_STROKE, 1.5)
+addStroke(topBar, COLOR_STROKE, 1)
+
+local topBarContent = Instance.new("Frame")
+topBarContent.Name = "TopBarContent"
+topBarContent.Position = UDim2.new(0, 0, 0, 0)
+topBarContent.Size = UDim2.new(0, 0, 0, 30)
+topBarContent.AutomaticSize = Enum.AutomaticSize.X
+topBarContent.BackgroundTransparency = 1
+topBarContent.Parent = topBar
+
+local topBarPadding = Instance.new("UIPadding")
+topBarPadding.PaddingLeft = UDim.new(0, 8)
+topBarPadding.PaddingRight = UDim.new(0, 6)
+topBarPadding.Parent = topBarContent
+
+local topBarLayout = Instance.new("UIListLayout")
+topBarLayout.FillDirection = Enum.FillDirection.Horizontal
+topBarLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+topBarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+topBarLayout.Padding = UDim.new(0, 6)
+topBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
+topBarLayout.Parent = topBarContent
 
 local resourcesRow = Instance.new("Frame")
 resourcesRow.Name = "ResourcesRow"
-resourcesRow.Position = UDim2.new(0, 10, 0, 8)
-resourcesRow.Size = UDim2.new(1, -20, 0, 32)
+resourcesRow.LayoutOrder = 1
+resourcesRow.Size = UDim2.new(0, 0, 0, 24)
+resourcesRow.AutomaticSize = Enum.AutomaticSize.X
 resourcesRow.BackgroundTransparency = 1
-resourcesRow.Parent = topBar
+resourcesRow.Parent = topBarContent
 
 local resourcesLayout = Instance.new("UIListLayout")
 resourcesLayout.FillDirection = Enum.FillDirection.Horizontal
 resourcesLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 resourcesLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-resourcesLayout.Padding = UDim.new(0, 6)
+resourcesLayout.Padding = UDim.new(0, 4)
 resourcesLayout.SortOrder = Enum.SortOrder.LayoutOrder
 resourcesLayout.Parent = resourcesRow
 
@@ -187,18 +210,30 @@ for i = 1, #ALL_MATERIAL_IDS do
 	local chip = Instance.new("Frame")
 	chip.Name = `Chip_{matId}`
 	chip.LayoutOrder = i
-	chip.Size = UDim2.new(0, 84, 0, 30)
+	chip.Size = UDim2.new(0, 0, 0, 22)
+	chip.AutomaticSize = Enum.AutomaticSize.X
 	chip.BackgroundColor3 = COLOR_BG_PANEL
+	chip.BackgroundTransparency = 0.25
 	chip.BorderSizePixel = 0
 	chip.Parent = resourcesRow
-	addCorner(chip, 6)
-	addStroke(chip, COLOR_STROKE, 1)
+	addCorner(chip, 5)
+
+	local chipPadding = Instance.new("UIPadding")
+	chipPadding.PaddingLeft = UDim.new(0, 5)
+	chipPadding.PaddingRight = UDim.new(0, 6)
+	chipPadding.Parent = chip
+
+	local chipLayout = Instance.new("UIListLayout")
+	chipLayout.FillDirection = Enum.FillDirection.Horizontal
+	chipLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	chipLayout.Padding = UDim.new(0, 4)
+	chipLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	chipLayout.Parent = chip
 
 	local swatch = Instance.new("Frame")
 	swatch.Name = "Swatch"
-	swatch.AnchorPoint = Vector2.new(0, 0.5)
-	swatch.Position = UDim2.new(0, 6, 0.5, 0)
-	swatch.Size = UDim2.new(0, 10, 0, 10)
+	swatch.LayoutOrder = 1
+	swatch.Size = UDim2.new(0, 8, 0, 8)
 	swatch.BackgroundColor3 = matDef.Color
 	swatch.BorderSizePixel = 0
 	swatch.Parent = chip
@@ -206,26 +241,26 @@ for i = 1, #ALL_MATERIAL_IDS do
 
 	local nameLabel = Instance.new("TextLabel")
 	nameLabel.Name = "NameLabel"
-	nameLabel.Position = UDim2.new(0, 20, 0, 0)
-	nameLabel.Size = UDim2.new(0, 36, 1, 0)
+	nameLabel.LayoutOrder = 2
+	nameLabel.Size = UDim2.new(0, 0, 1, 0)
+	nameLabel.AutomaticSize = Enum.AutomaticSize.X
 	nameLabel.BackgroundTransparency = 1
 	nameLabel.Font = Enum.Font.GothamMedium
 	nameLabel.Text = shortLabel
 	nameLabel.TextColor3 = COLOR_TEXT_MUTED
 	nameLabel.TextSize = 11
-	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
 	nameLabel.Parent = chip
 
 	local countLabel = Instance.new("TextLabel")
 	countLabel.Name = "CountLabel"
-	countLabel.Position = UDim2.new(1, -28, 0, 0)
-	countLabel.Size = UDim2.new(0, 24, 1, 0)
+	countLabel.LayoutOrder = 3
+	countLabel.Size = UDim2.new(0, 0, 1, 0)
+	countLabel.AutomaticSize = Enum.AutomaticSize.X
 	countLabel.BackgroundTransparency = 1
 	countLabel.Font = Enum.Font.GothamBold
 	countLabel.Text = "0"
 	countLabel.TextColor3 = COLOR_TEXT_PRIMARY
 	countLabel.TextSize = 12
-	countLabel.TextXAlignment = Enum.TextXAlignment.Right
 	countLabel.Parent = chip
 
 	materialChips[matId] = {
@@ -233,16 +268,43 @@ for i = 1, #ALL_MATERIAL_IDS do
 	}
 end
 
+local weightLabel = Instance.new("TextLabel")
+weightLabel.Name = "WeightLabel"
+weightLabel.LayoutOrder = 2
+weightLabel.Size = UDim2.new(0, 0, 0, 22)
+weightLabel.AutomaticSize = Enum.AutomaticSize.X
+weightLabel.BackgroundTransparency = 1
+weightLabel.Font = Enum.Font.GothamBold
+weightLabel.Text = `0/{EconomyCatalog.BaseMaxCarryWeight} kg`
+weightLabel.TextColor3 = COLOR_TEXT_PRIMARY
+weightLabel.TextSize = 12
+weightLabel.Parent = topBarContent
+
+local collapseButton = Instance.new("TextButton")
+collapseButton.Name = "CollapseButton"
+collapseButton.LayoutOrder = 3
+collapseButton.Size = UDim2.new(0, 22, 0, 22)
+collapseButton.BackgroundColor3 = COLOR_BG_PANEL
+collapseButton.BackgroundTransparency = 0.2
+collapseButton.BorderSizePixel = 0
+collapseButton.Font = Enum.Font.GothamBold
+collapseButton.Text = "▴"
+collapseButton.TextColor3 = COLOR_TEXT_MUTED
+collapseButton.TextSize = 12
+collapseButton.AutoButtonColor = true
+collapseButton.Parent = topBarContent
+addCorner(collapseButton, 5)
+
 local weightTrack = Instance.new("Frame")
 weightTrack.Name = "WeightTrack"
-weightTrack.Position = UDim2.new(0, 10, 0, 45)
-weightTrack.Size = UDim2.new(1, -20, 0, 18)
+weightTrack.AnchorPoint = Vector2.new(0, 1)
+weightTrack.Position = UDim2.new(0, 8, 1, -2)
+weightTrack.Size = UDim2.new(1, -16, 0, 4)
 weightTrack.BackgroundColor3 = COLOR_BG_PANEL
 weightTrack.BorderSizePixel = 0
 weightTrack.ClipsDescendants = true
 weightTrack.Parent = topBar
-addCorner(weightTrack, 5)
-addStroke(weightTrack, COLOR_STROKE, 1)
+addCorner(weightTrack, 2)
 
 local weightFill = Instance.new("Frame")
 weightFill.Name = "WeightFill"
@@ -251,24 +313,21 @@ weightFill.Size = UDim2.new(0, 0, 1, 0)
 weightFill.BackgroundColor3 = COLOR_WEIGHT_NORMAL
 weightFill.BorderSizePixel = 0
 weightFill.Parent = weightTrack
-addCorner(weightFill, 5)
+addCorner(weightFill, 2)
 
-local weightLabel = Instance.new("TextLabel")
-weightLabel.Name = "WeightLabel"
-weightLabel.Size = UDim2.new(1, 0, 1, 0)
-weightLabel.BackgroundTransparency = 1
-weightLabel.Font = Enum.Font.GothamBold
-weightLabel.Text = `Weight: 0.0 / {EconomyCatalog.BaseMaxCarryWeight}`
-weightLabel.TextColor3 = COLOR_TEXT_PRIMARY
-weightLabel.TextSize = 11
-weightLabel.ZIndex = 2
-weightLabel.Parent = weightTrack
+local isTopBarCollapsed = false
+
+collapseButton.Activated:Connect(function()
+	isTopBarCollapsed = not isTopBarCollapsed
+	resourcesRow.Visible = not isTopBarCollapsed
+	collapseButton.Text = if isTopBarCollapsed then "▾" else "▴"
+end)
 
 -- === 2. Center-Top Toast Banner ===
 local toastFrame = Instance.new("Frame")
 toastFrame.Name = "ToastBanner"
 toastFrame.AnchorPoint = Vector2.new(0.5, 0)
-toastFrame.Position = UDim2.new(0.5, 0, 0, 86)
+toastFrame.Position = UDim2.new(0.5, 0, 0, 48)
 toastFrame.Size = UDim2.new(0, 0, 0, 34)
 toastFrame.AutomaticSize = Enum.AutomaticSize.X
 toastFrame.BackgroundColor3 = COLOR_BG_DARK
@@ -551,11 +610,11 @@ local function renderHUD(snapshot: Types.PlayerEconomySnapshot): ()
 		end
 	end
 
-	-- Update carry weight bar & warning color.
+	-- Update sleek bottom-edge carry weight bar & inline readout.
 	local maxWeight = math.max(1, snapshot.MaxCarryWeight)
 	local ratio = math.clamp(snapshot.CarryWeight / maxWeight, 0, 1)
 	weightFill.Size = UDim2.new(ratio, 0, 1, 0)
-	weightLabel.Text = string.format("Weight: %.1f / %.0f", snapshot.CarryWeight, maxWeight)
+	weightLabel.Text = string.format("%.0f/%.0f kg", snapshot.CarryWeight, maxWeight)
 
 	if ratio >= 0.98 then
 		weightFill.BackgroundColor3 = COLOR_WEIGHT_CRITICAL
