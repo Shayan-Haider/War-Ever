@@ -1,7 +1,4 @@
 --!strict
--- src/StarterPlayer/StarterPlayerScripts/BuildController.client.luau
--- Client-side 3D ghost preview, 15-degree surface-flush snapping, demolish highlight,
--- and procedural WarEverBuildUI for War-Ever (Prototype 0.3.1).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -9,702 +6,1359 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
--- Wait for Shared modules to replicate before static require() calls.
-local sharedFolder: Instance? = ReplicatedStorage:WaitForChild("Shared", 15)
-if sharedFolder == nil then
-	error("[War-Ever][BuildController] Timed out waiting for ReplicatedStorage.Shared")
-end
-sharedFolder:WaitForChild("Types", 15)
-sharedFolder:WaitForChild("MaterialCatalog", 15)
-sharedFolder:WaitForChild("ComponentCatalog", 15)
-sharedFolder:WaitForChild("BuildCatalog", 15)
+local sharedFolder = ReplicatedStorage:WaitForChild("Shared")
+local Types = require(sharedFolder:WaitForChild("Types"))
+local MaterialCatalog = require(sharedFolder:WaitForChild("MaterialCatalog"))
+local ComponentCatalog = require(sharedFolder:WaitForChild("ComponentCatalog"))
+local BuildCatalog = require(sharedFolder:WaitForChild("BuildCatalog"))
 
-local Types = require(ReplicatedStorage.Shared.Types)
-local MaterialCatalog = require(ReplicatedStorage.Shared.MaterialCatalog)
-local ComponentCatalog = require(ReplicatedStorage.Shared.ComponentCatalog)
-local BuildCatalog = require(ReplicatedStorage.Shared.BuildCatalog)
+local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
+local placePartRemote = remotesFolder:WaitForChild("PlacePart") :: RemoteFunction
+local demolishPartRemote = remotesFolder:WaitForChild("DemolishPart") :: RemoteFunction
+local saveBlueprintRemote = remotesFolder:WaitForChild("SaveBlueprint") :: RemoteFunction
+local listBlueprintsRemote = remotesFolder:WaitForChild("ListBlueprints") :: RemoteFunction
+local deleteBlueprintRemote = remotesFolder:WaitForChild("DeleteBlueprint") :: RemoteFunction
+local stampBlueprintRemote = remotesFolder:WaitForChild("StampBlueprint") :: RemoteFunction
+local blueprintsUpdatedRemote = remotesFolder:WaitForChild("BlueprintsUpdated") :: RemoteEvent
+local economyUpdatedRemote = remotesFolder:WaitForChild("EconomyUpdated") :: RemoteEvent
+local getEconomySnapshotRemote = remotesFolder:WaitForChild("GetEconomySnapshot") :: RemoteFunction
 
-local localPlayer: Player? = Players.LocalPlayer
-if localPlayer == nil then
-	return
-end
+local assembliesFolder = Workspace:WaitForChild("Assemblies")
+local kingdomWorldFolder = Workspace:WaitForChild("KingdomWorld")
 
-local playerGuiInst: Instance? = localPlayer:WaitForChild("PlayerGui", 15)
-if playerGuiInst == nil or not playerGuiInst:IsA("PlayerGui") then
-	error("[War-Ever][BuildController] Missing PlayerGui")
-end
-local playerGui: PlayerGui = playerGuiInst
+local localPlayer = Players.LocalPlayer
+local playerGui = localPlayer:WaitForChild("PlayerGui") :: PlayerGui
 
-local function waitForFolder(parent: Instance, folderName: string): Folder
-	local inst: Instance? = parent:WaitForChild(folderName, 15)
-	if inst == nil or not inst:IsA("Folder") then
-		error(`[War-Ever][BuildController] Missing Folder '{folderName}' under {parent:GetFullName()}`)
-	end
-	return inst
-end
+type BuildMode = "Place" | "Demolish" | "SaveBP" | "StampBP"
 
-local function waitForRemoteFunction(parent: Instance, remoteName: string): RemoteFunction
-	local inst: Instance? = parent:WaitForChild(remoteName, 15)
-	if inst == nil or not inst:IsA("RemoteFunction") then
-		error(`[War-Ever][BuildController] Missing RemoteFunction '{remoteName}' under {parent:GetFullName()}`)
-	end
-	return inst
-end
+local YAW_STEP_DEGREES = 15
 
-local remotesFolder = waitForFolder(ReplicatedStorage, "Remotes")
-local assembliesFolder = waitForFolder(Workspace, "Assemblies")
-local kingdomWorldFolder = waitForFolder(Workspace, "KingdomWorld")
+local ALL_MATERIAL_IDS: { Types.MaterialId } = {
+	"WoodLog" :: Types.MaterialId,
+	"WoodPlank" :: Types.MaterialId,
+	"Stone" :: Types.MaterialId,
+	"StoneBlock" :: Types.MaterialId,
+	"ClayBrick" :: Types.MaterialId,
+	"IronOre" :: Types.MaterialId,
+	"Coal" :: Types.MaterialId,
+	"IronIngot" :: Types.MaterialId,
+}
 
-local PlacePartRemote = waitForRemoteFunction(remotesFolder, "PlacePart")
-local DemolishPartRemote = waitForRemoteFunction(remotesFolder, "DemolishPart")
+local COLOR_VALID = Color3.fromRGB(70, 220, 120)
+local COLOR_INVALID = Color3.fromRGB(235, 75, 75)
+local COLOR_SAVE_HIGHLIGHT = Color3.fromRGB(0, 215, 255)
+local COLOR_ACCENT = Color3.fromRGB(58, 134, 255)
+local COLOR_BG_DARK = Color3.fromRGB(22, 24, 30)
+local COLOR_BG_PANEL = Color3.fromRGB(32, 36, 46)
+local COLOR_BG_BTN = Color3.fromRGB(46, 52, 66)
+local COLOR_TEXT = Color3.fromRGB(240, 244, 250)
+local COLOR_MUTED = Color3.fromRGB(165, 175, 192)
 
-local COMPONENT_ORDER: { Types.ComponentId } = BuildCatalog.ComponentOrder
-local GRID_PRESETS: { number } = BuildCatalog.GridSnapPresets
-local RAY_DISTANCE = 220
-
--- Theme Palette
-local COLOR_BG_DARK = Color3.fromRGB(18, 22, 28)
-local COLOR_BG_CARD = Color3.fromRGB(34, 41, 54)
-local COLOR_STROKE = Color3.fromRGB(58, 68, 86)
-local COLOR_TEXT_PRIMARY = Color3.fromRGB(238, 242, 248)
-local COLOR_TEXT_MUTED = Color3.fromRGB(168, 180, 198)
-local COLOR_ACCENT_ACTIVE = Color3.fromRGB(46, 134, 96)
-local COLOR_ACCENT_STROKE = Color3.fromRGB(84, 212, 138)
-local COLOR_DEMOLISH_ACTIVE = Color3.fromRGB(186, 54, 54)
-local COLOR_DEMOLISH_STROKE = Color3.fromRGB(244, 96, 96)
-local COLOR_GHOST_VALID = Color3.fromRGB(72, 224, 128)
-local COLOR_GHOST_INVALID = Color3.fromRGB(232, 74, 74)
-local COLOR_EXIT = Color3.fromRGB(92, 54, 58)
-local COLOR_FEEDBACK_OK = Color3.fromRGB(42, 118, 76)
-local COLOR_FEEDBACK_ERR = Color3.fromRGB(168, 48, 48)
-
--- Controller State
+-- State
 local isBuildMode = false
-local isDemolishMode = false
-local isActionInFlight = false
-local selectedComponent: Types.ComponentId = COMPONENT_ORDER[1]
-local selectedMaterial: Types.MaterialId = ComponentCatalog.Get(COMPONENT_ORDER[1]).DefaultMaterial
-local currentYaw = 0
-local gridPresetIndex = 1
+local activeMode: BuildMode = "Place"
+local selectedComponent: Types.ComponentId = "Foundation"
+local selectedMaterial: Types.MaterialId = "WoodPlank"
+local yawDegrees = 0
+local gridSnapIndex = 1
+local isRequestPending = false
+local toastSeq = 0
 
-local currentCandidatePos: Vector3? = nil
-local currentCandidateInRange = false
-local hoveredDemolishPartId: string? = nil
-local feedbackGeneration = 0
+local playerInventory: { [Types.MaterialId]: number } = {}
+local savedBlueprints: { Types.BlueprintData } = {}
+local selectedBlueprint: Types.BlueprintData? = nil
+local isDrawerOpen = false
 
-local function addCorner(parent: Instance, radius: number): UICorner
+-- Target / Preview State
+local lastPlacePos: Vector3? = nil
+local lastPlaceInRange = false
+local hoveredDemolishPart: BasePart? = nil
+local hoveredSaveAssembly: Model? = nil
+local pendingSaveAssemblyId: string? = nil
+local lastStampAnchor: Vector3? = nil
+local lastStampInRange = false
+
+-- 3D Preview Instances
+local placeGhostPart: Part = Instance.new("Part")
+placeGhostPart.Name = "WarEverPlaceGhost"
+placeGhostPart.Anchored = true
+placeGhostPart.CanCollide = false
+placeGhostPart.CanQuery = false
+placeGhostPart.CanTouch = false
+placeGhostPart.CastShadow = false
+placeGhostPart.Transparency = 0.45
+placeGhostPart.Parent = nil
+
+local placeGhostBox = Instance.new("SelectionBox")
+placeGhostBox.LineThickness = 0.05
+placeGhostBox.SurfaceTransparency = 0.85
+placeGhostBox.Adornee = placeGhostPart
+placeGhostPart.Parent = nil
+placeGhostBox.Parent = placeGhostPart
+
+local activeHighlight = Instance.new("Highlight")
+activeHighlight.Name = "WarEverBuildHighlight"
+activeHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+activeHighlight.FillTransparency = 0.65
+activeHighlight.OutlineTransparency = 0
+activeHighlight.Enabled = false
+activeHighlight.Parent = Workspace
+
+local stampGhostModel: Model? = nil
+local stampGhostParts: { { Part: Part, Spec: Types.BlueprintPartSpec } } = {}
+
+-- Helpers
+local function getGridSnapSize(): number
+	local snap = BuildCatalog.GridSnapPresets[gridSnapIndex]
+	if snap == nil then
+		return 2
+	end
+	return snap
+end
+
+local function snapPlacementPosition(rawPos: Vector3, hitNormal: Vector3, snap: number): Vector3
+	local snapped = BuildCatalog.SnapPosition(rawPos, snap)
+	if math.abs(hitNormal.Y) > 0.5 then
+		-- Ground or top/bottom of a block: snap X/Z to grid, keep Y flush on surface
+		return Vector3.new(snapped.X, rawPos.Y, snapped.Z)
+	elseif math.abs(hitNormal.X) > 0.5 then
+		-- Side face along X: keep X flush, snap Y/Z
+		return Vector3.new(rawPos.X, snapped.Y, snapped.Z)
+	elseif math.abs(hitNormal.Z) > 0.5 then
+		-- Side face along Z: keep Z flush, snap X/Y
+		return Vector3.new(snapped.X, snapped.Y, rawPos.Z)
+	end
+	-- Angled vertical face: keep X/Z flush against surface, snap Y
+	return Vector3.new(rawPos.X, snapped.Y, rawPos.Z)
+end
+
+local function getCharacterRootPosition(): Vector3?
+	local character = localPlayer.Character
+	if character == nil then
+		return nil
+	end
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if hrp ~= nil and hrp:IsA("BasePart") then
+		return hrp.Position
+	end
+	return nil
+end
+
+local function getMaterialCount(matId: Types.MaterialId): number
+	local count = playerInventory[matId]
+	if count == nil then
+		return 0
+	end
+	return count
+end
+
+local function getFirstAllowedMaterial(compId: Types.ComponentId): Types.MaterialId
+	for i = 1, #ALL_MATERIAL_IDS do
+		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		if BuildCatalog.IsMaterialAllowedForComponent(compId, matId) then
+			return matId
+		end
+	end
+	return "WoodPlank"
+end
+
+local function getTotalCostForPair(compId: Types.ComponentId, matId: Types.MaterialId): number
+	local costMap = BuildCatalog.GetBuildCost(compId, matId)
+	if costMap == nil then
+		return 0
+	end
+	local total = 0
+	for i = 1, #ALL_MATERIAL_IDS do
+		local mId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		local amount = costMap[mId]
+		if amount ~= nil and amount > 0 then
+			total += amount
+		end
+	end
+	return total
+end
+
+local function canAffordCostMap(costMap: { [Types.MaterialId]: number }?): boolean
+	if costMap == nil then
+		return false
+	end
+	for i = 1, #ALL_MATERIAL_IDS do
+		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		local needed = costMap[matId]
+		if needed ~= nil and needed > 0 then
+			if getMaterialCount(matId) < needed then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function canAffordPair(compId: Types.ComponentId, matId: Types.MaterialId): boolean
+	local costMap = BuildCatalog.GetBuildCost(compId, matId)
+	if costMap == nil then
+		return false
+	end
+	for i = 1, #ALL_MATERIAL_IDS do
+		local mId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		local needed = costMap[mId]
+		if needed ~= nil and needed > 0 then
+			if getMaterialCount(mId) < needed then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function canAffordSingle(): boolean
+	return canAffordPair(selectedComponent, selectedMaterial)
+end
+
+local function canAffordBlueprint(bp: Types.BlueprintData): boolean
+	return canAffordCostMap(bp.TotalCost)
+end
+
+local function formatBlueprintCost(bp: Types.BlueprintData): string
+	local segments: { string } = {}
+	for i = 1, #ALL_MATERIAL_IDS do
+		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		local needed = bp.TotalCost[matId]
+		if needed ~= nil and needed > 0 then
+			local matDef = MaterialCatalog.TryGet(matId)
+			local label = if matDef ~= nil then matDef.DisplayName else matId
+			table.insert(segments, string.format("%d %s", needed, label))
+		end
+	end
+	if #segments == 0 then
+		return "Free"
+	end
+	return table.concat(segments, ", ")
+end
+
+local function parseInventorySnapshot(raw: unknown)
+	if typeof(raw) ~= "table" then
+		return
+	end
+	local tbl = raw :: { [unknown]: unknown }
+	local invRaw = tbl["Inventory"]
+	if typeof(invRaw) ~= "table" then
+		return
+	end
+	local invTbl = invRaw :: { [unknown]: unknown }
+	for i = 1, #ALL_MATERIAL_IDS do
+		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		local val = invTbl[matId]
+		if typeof(val) == "number" then
+			playerInventory[matId] = val
+		else
+			playerInventory[matId] = 0
+		end
+	end
+end
+
+local function parseBlueprintList(raw: unknown): { Types.BlueprintData }
+	local list: { Types.BlueprintData } = {}
+	if typeof(raw) ~= "table" then
+		return list
+	end
+	local rawList = raw :: { [unknown]: unknown }
+	for i = 1, #rawList do
+		local item = rawList[i]
+		if typeof(item) == "table" then
+			local bp = item :: Types.BlueprintData
+			if typeof(bp.BlueprintId) == "string" and typeof(bp.Name) == "string" and typeof(bp.Parts) == "table" then
+				table.insert(list, bp)
+			end
+		end
+	end
+	return list
+end
+
+local function findAssemblyModelForPart(inst: Instance): Model?
+	local current: Instance? = inst
+	while current ~= nil and current ~= Workspace do
+		if current.Parent == assembliesFolder and current:IsA("Model") then
+			return current
+		end
+		current = current.Parent
+	end
+	return nil
+end
+
+local function destroyStampGhost()
+	if stampGhostModel ~= nil then
+		stampGhostModel:Destroy()
+		stampGhostModel = nil
+	end
+	table.clear(stampGhostParts)
+end
+
+local function buildStampGhost(bp: Types.BlueprintData)
+	destroyStampGhost()
+	local model = Instance.new("Model")
+	model.Name = "WarEverBlueprintGhost"
+
+	for i = 1, #bp.Parts do
+		local spec = bp.Parts[i]
+		local part: Part = Instance.new("Part")
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.CastShadow = false
+		part.Transparency = 0.45
+		part.Size = BuildCatalog.DataToVec3(spec.Size)
+
+		local matDef = MaterialCatalog.TryGet(spec.MaterialId)
+		if matDef ~= nil then
+			part.Material = matDef.RobloxMaterial
+		end
+		part.Color = COLOR_VALID
+		part.Parent = model
+		table.insert(stampGhostParts, { Part = part, Spec = spec })
+	end
+
+	model.Parent = Workspace
+	stampGhostModel = model
+end
+
+local function hideAll3DPreviews()
+	placeGhostPart.Parent = nil
+	activeHighlight.Enabled = false
+	activeHighlight.Adornee = nil
+	destroyStampGhost()
+	lastPlacePos = nil
+	lastPlaceInRange = false
+	hoveredDemolishPart = nil
+	hoveredSaveAssembly = nil
+	lastStampAnchor = nil
+	lastStampInRange = false
+end
+
+-- UI Construction
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "WarEverBuildUI"
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 10
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local function addCorner(parent: GuiObject, radius: number)
 	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(0, radius)
 	corner.Parent = parent
-	return corner
 end
 
-local function addStroke(parent: Instance, color: Color3, thickness: number): UIStroke
+local function addStroke(parent: GuiObject, color: Color3, thickness: number)
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = color
 	stroke.Thickness = thickness
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	stroke.Parent = parent
-	return stroke
 end
 
--- === 3D Preview & Highlight Instances ===
-local ghostPart = Instance.new("Part")
-ghostPart.Name = "WarEverBuildGhost"
-ghostPart.Anchored = true
-ghostPart.CanCollide = false
-ghostPart.CanQuery = false
-ghostPart.CanTouch = false
-ghostPart.CastShadow = false
-ghostPart.Transparency = 0.5
-ghostPart.TopSurface = Enum.SurfaceType.Smooth
-ghostPart.BottomSurface = Enum.SurfaceType.Smooth
-ghostPart.Parent = nil
+-- Build Feedback Toast (above Build Dock, never blocks world clicks)
+local buildToastLabel = Instance.new("TextLabel")
+buildToastLabel.Name = "BuildFeedbackToast"
+buildToastLabel.Size = UDim2.fromOffset(460, 32)
+buildToastLabel.AnchorPoint = Vector2.new(0.5, 1)
+buildToastLabel.Position = UDim2.new(0.5, 0, 1, -134)
+buildToastLabel.BackgroundColor3 = COLOR_BG_DARK
+buildToastLabel.BackgroundTransparency = 0.1
+buildToastLabel.TextColor3 = COLOR_TEXT
+buildToastLabel.Font = Enum.Font.GothamBold
+buildToastLabel.TextSize = 13
+buildToastLabel.Text = ""
+buildToastLabel.Active = false
+buildToastLabel.Visible = false
+buildToastLabel.ZIndex = 20
+buildToastLabel.Parent = screenGui
+addCorner(buildToastLabel, 8)
+local buildToastStroke = Instance.new("UIStroke")
+buildToastStroke.Color = COLOR_INVALID
+buildToastStroke.Thickness = 1.5
+buildToastStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+buildToastStroke.Parent = buildToastLabel
 
-local ghostSelectionBox = Instance.new("SelectionBox")
-ghostSelectionBox.Name = "WarEverGhostBox"
-ghostSelectionBox.LineThickness = 0.05
-ghostSelectionBox.SurfaceTransparency = 0.85
-ghostSelectionBox.Color3 = COLOR_GHOST_VALID
-ghostSelectionBox.SurfaceColor3 = COLOR_GHOST_VALID
-ghostSelectionBox.Adornee = ghostPart
-ghostSelectionBox.Parent = ghostPart
-
-local demolishSelectionBox = Instance.new("SelectionBox")
-demolishSelectionBox.Name = "WarEverDemolishBox"
-demolishSelectionBox.LineThickness = 0.07
-demolishSelectionBox.SurfaceTransparency = 0.72
-demolishSelectionBox.Color3 = COLOR_GHOST_INVALID
-demolishSelectionBox.SurfaceColor3 = COLOR_GHOST_INVALID
-demolishSelectionBox.Adornee = nil
-demolishSelectionBox.Parent = playerGui
-
--- === Procedural UI (PlayerGui.WarEverBuildUI) ===
-local existingGui: Instance? = playerGui:FindFirstChild("WarEverBuildUI")
-if existingGui ~= nil then
-	existingGui:Destroy()
-end
-
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "WarEverBuildUI"
-screenGui.ResetOnSpawn = false
-screenGui.IgnoreGuiInset = false
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
-
--- Always-visible compact [B] Build toggle button at bottom-right.
-local toggleBuildButton = Instance.new("TextButton")
-toggleBuildButton.Name = "BuildToggleButton"
-toggleBuildButton.AnchorPoint = Vector2.new(1, 1)
-toggleBuildButton.Position = UDim2.new(1, -16, 1, -16)
-toggleBuildButton.Size = UDim2.new(0, 122, 0, 42)
-toggleBuildButton.BackgroundColor3 = COLOR_BG_DARK
-toggleBuildButton.BackgroundTransparency = 0.08
-toggleBuildButton.BorderSizePixel = 0
-toggleBuildButton.Font = Enum.Font.GothamBold
-toggleBuildButton.TextSize = 14
-toggleBuildButton.TextColor3 = COLOR_TEXT_PRIMARY
-toggleBuildButton.Text = "[B] Build"
-toggleBuildButton.AutoButtonColor = true
-toggleBuildButton.Parent = screenGui
-addCorner(toggleBuildButton, 8)
-local toggleBuildStroke = addStroke(toggleBuildButton, COLOR_STROKE, 1.5)
-
--- Crisp feedback banner directly above the Bottom-Center Build Dock.
-local feedbackBanner = Instance.new("TextLabel")
-feedbackBanner.Name = "BuildFeedbackBanner"
-feedbackBanner.AnchorPoint = Vector2.new(0.5, 1)
-feedbackBanner.Position = UDim2.new(0.5, 0, 1, -158)
-feedbackBanner.Size = UDim2.new(0, 520, 0, 34)
-feedbackBanner.BackgroundColor3 = COLOR_FEEDBACK_ERR
-feedbackBanner.BackgroundTransparency = 0.08
-feedbackBanner.BorderSizePixel = 0
-feedbackBanner.Font = Enum.Font.GothamBold
-feedbackBanner.TextSize = 13
-feedbackBanner.TextColor3 = COLOR_TEXT_PRIMARY
-feedbackBanner.Text = ""
-feedbackBanner.Visible = false
-feedbackBanner.Parent = screenGui
-addCorner(feedbackBanner, 8)
-addStroke(feedbackBanner, COLOR_STROKE, 1.25)
-
--- Bottom-Center Build Dock (visible only when Build Mode is ON).
-local buildDock = Instance.new("Frame")
-buildDock.Name = "BuildDock"
-buildDock.AnchorPoint = Vector2.new(0.5, 1)
-buildDock.Position = UDim2.new(0.5, 0, 1, -14)
-buildDock.Size = UDim2.new(0, 680, 0, 134)
-buildDock.BackgroundColor3 = COLOR_BG_DARK
-buildDock.BackgroundTransparency = 0.06
-buildDock.BorderSizePixel = 0
-buildDock.Visible = false
-buildDock.Parent = screenGui
-addCorner(buildDock, 10)
-addStroke(buildDock, COLOR_STROKE, 1.5)
-
-local componentRow = Instance.new("Frame")
-componentRow.Name = "ComponentRow"
-componentRow.Position = UDim2.new(0, 10, 0, 10)
-componentRow.Size = UDim2.new(1, -20, 0, 38)
-componentRow.BackgroundTransparency = 1
-componentRow.Parent = buildDock
-
-local componentLayout = Instance.new("UIListLayout")
-componentLayout.FillDirection = Enum.FillDirection.Horizontal
-componentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-componentLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-componentLayout.Padding = UDim.new(0, 6)
-componentLayout.SortOrder = Enum.SortOrder.LayoutOrder
-componentLayout.Parent = componentRow
-
-local materialRow = Instance.new("Frame")
-materialRow.Name = "MaterialRow"
-materialRow.Position = UDim2.new(0, 10, 0, 56)
-materialRow.Size = UDim2.new(1, -20, 0, 36)
-materialRow.BackgroundTransparency = 1
-materialRow.Parent = buildDock
-
-local materialLayout = Instance.new("UIListLayout")
-materialLayout.FillDirection = Enum.FillDirection.Horizontal
-materialLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-materialLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-materialLayout.Padding = UDim.new(0, 6)
-materialLayout.SortOrder = Enum.SortOrder.LayoutOrder
-materialLayout.Parent = materialRow
-
-local statusStrip = Instance.new("TextLabel")
-statusStrip.Name = "StatusStrip"
-statusStrip.Position = UDim2.new(0, 10, 0, 98)
-statusStrip.Size = UDim2.new(1, -20, 0, 26)
-statusStrip.BackgroundTransparency = 1
-statusStrip.Font = Enum.Font.GothamMedium
-statusStrip.TextSize = 12
-statusStrip.TextColor3 = COLOR_TEXT_MUTED
-statusStrip.Text = "[R] +15° | [Shift+R] +90° | Rot: 0° | [G] Grid: 2s | [V] Place"
-statusStrip.Parent = buildDock
-
-local componentButtons: { [Types.ComponentId]: { Button: TextButton, Stroke: UIStroke } } = {}
-local demolishToggleButton: TextButton
-local demolishToggleStroke: UIStroke
-
-local function showFeedback(message: string, isSuccess: boolean): ()
-	if message == "" then
-		return
-	end
-	feedbackGeneration += 1
-	local myGen = feedbackGeneration
-
-	feedbackBanner.Text = message
-	feedbackBanner.BackgroundColor3 = if isSuccess then COLOR_FEEDBACK_OK else COLOR_FEEDBACK_ERR
-	feedbackBanner.Visible = true
-
+local function showBuildToast(message: string, isError: boolean)
+	toastSeq += 1
+	local seq = toastSeq
+	buildToastLabel.Text = message
+	buildToastLabel.TextColor3 = if isError then Color3.fromRGB(255, 175, 175) else Color3.fromRGB(165, 245, 190)
+	buildToastStroke.Color = if isError then COLOR_INVALID else COLOR_VALID
+	buildToastLabel.Visible = true
 	task.delay(2.8, function()
-		if feedbackGeneration == myGen then
-			feedbackBanner.Visible = false
+		if toastSeq == seq then
+			buildToastLabel.Visible = false
 		end
 	end)
 end
 
-local function updateStatusStrip(): ()
-	local gridVal = GRID_PRESETS[gridPresetIndex]
-	local modeLabel = if isDemolishMode then "Demolish" else "Place"
-	statusStrip.Text = `[R] +15° | [Shift+R] +90° | Rot: {currentYaw}° | [G] Grid: {gridVal}s | [V] {modeLabel}`
-end
-
-local function ensureValidSelectedMaterial(): ()
-	if not BuildCatalog.IsMaterialAllowedForComponent(selectedComponent, selectedMaterial) then
-		local compDef: Types.ComponentDef = ComponentCatalog.Get(selectedComponent)
-		if BuildCatalog.IsMaterialAllowedForComponent(selectedComponent, compDef.DefaultMaterial) then
-			selectedMaterial = compDef.DefaultMaterial
-		else
-			selectedMaterial = compDef.AllowedMaterials[1]
-		end
+local function handleActionResult(actionName: string, ok: boolean, res: unknown, showSuccessToast: boolean)
+	if not ok then
+		warn(string.format("[War-Ever] %s invoke error: %s", actionName, tostring(res)))
+		showBuildToast(actionName .. " failed (see Output).", true)
+		return
+	end
+	if typeof(res) ~= "table" then
+		warn(string.format("[War-Ever] %s returned unexpected response: %s", actionName, tostring(res)))
+		showBuildToast(actionName .. " returned invalid response.", true)
+		return
+	end
+	local tbl = res :: { [unknown]: unknown }
+	local success = tbl["Success"]
+	local message = tbl["Message"]
+	local msgText = if typeof(message) == "string" and #message > 0 then message else ""
+	if success == false then
+		local displayMsg = if #msgText > 0 then msgText else (actionName .. " rejected.")
+		showBuildToast(displayMsg, true)
+	elseif success == true and showSuccessToast and #msgText > 0 then
+		showBuildToast(msgText, false)
 	end
 end
 
-local function refreshGhostAppearance(): ()
-	local compDef: Types.ComponentDef = ComponentCatalog.Get(selectedComponent)
-	local matDef: Types.MaterialDef = MaterialCatalog.Get(selectedMaterial)
-	ghostPart.Shape = compDef.Shape
-	ghostPart.Size = compDef.Size
-	ghostPart.Color = matDef.Color
-	ghostPart.Material = matDef.RobloxMaterial
+-- Bottom-Right Build Toggle Button
+local toggleBuildBtn = Instance.new("TextButton")
+toggleBuildBtn.Name = "ToggleBuildButton"
+toggleBuildBtn.Size = UDim2.fromOffset(132, 40)
+toggleBuildBtn.Position = UDim2.new(1, -148, 1, -56)
+toggleBuildBtn.BackgroundColor3 = COLOR_BG_DARK
+toggleBuildBtn.TextColor3 = COLOR_TEXT
+toggleBuildBtn.Font = Enum.Font.GothamBold
+toggleBuildBtn.TextSize = 14
+toggleBuildBtn.Text = "[B] Build"
+toggleBuildBtn.Parent = screenGui
+addCorner(toggleBuildBtn, 8)
+addStroke(toggleBuildBtn, COLOR_ACCENT, 1.5)
+
+-- Bottom-Center Build Dock (760px wide)
+local dockFrame = Instance.new("Frame")
+dockFrame.Name = "BuildDock"
+dockFrame.Size = UDim2.fromOffset(760, 114)
+dockFrame.AnchorPoint = Vector2.new(0.5, 1)
+dockFrame.Position = UDim2.new(0.5, 0, 1, -14)
+dockFrame.BackgroundColor3 = COLOR_BG_DARK
+dockFrame.BackgroundTransparency = 0.08
+dockFrame.Visible = false
+dockFrame.Parent = screenGui
+addCorner(dockFrame, 10)
+addStroke(dockFrame, Color3.fromRGB(64, 72, 92), 1.5)
+
+-- Dock Top Bar
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, -16, 0, 30)
+topBar.Position = UDim2.fromOffset(8, 6)
+topBar.BackgroundTransparency = 1
+topBar.Parent = dockFrame
+
+local modeBtnRow = Instance.new("Frame")
+modeBtnRow.Size = UDim2.new(0, 440, 1, 0)
+modeBtnRow.BackgroundTransparency = 1
+modeBtnRow.Parent = topBar
+
+local modeLayout = Instance.new("UIListLayout")
+modeLayout.FillDirection = Enum.FillDirection.Horizontal
+modeLayout.Padding = UDim.new(0, 6)
+modeLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+modeLayout.Parent = modeBtnRow
+
+local function createModeButton(name: string, label: string, width: number): TextButton
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.fromOffset(width, 26)
+	btn.BackgroundColor3 = COLOR_BG_BTN
+	btn.TextColor3 = COLOR_TEXT
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = label
+	btn.Parent = modeBtnRow
+	addCorner(btn, 6)
+	return btn
 end
 
-local function rebuildMaterialPills(): ()
-	local children = materialRow:GetChildren()
-	for i = 1, #children do
-		local child = children[i]
+local placeModeBtn = createModeButton("PlaceModeBtn", "Place", 76)
+local demolishModeBtn = createModeButton("DemolishModeBtn", "[V] Demolish", 104)
+local saveBPModeBtn = createModeButton("SaveBPModeBtn", "[C] Save BP", 96)
+local blueprintsDrawerBtn = createModeButton("BlueprintsDrawerBtn", "[N] Blueprints", 112)
+
+local controlsReadout = Instance.new("TextLabel")
+controlsReadout.Name = "ControlsReadout"
+controlsReadout.Size = UDim2.new(0, 300, 1, 0)
+controlsReadout.Position = UDim2.new(1, -300, 0, 0)
+controlsReadout.BackgroundTransparency = 1
+controlsReadout.TextColor3 = COLOR_MUTED
+controlsReadout.Font = Enum.Font.GothamMedium
+controlsReadout.TextSize = 12
+controlsReadout.TextXAlignment = Enum.TextXAlignment.Right
+controlsReadout.Text = "Yaw: 0° (R / Shift+R)  |  Grid: 2s (G)"
+controlsReadout.Parent = topBar
+
+-- Dock Selector Container (Place Mode)
+local placeSelectorsFrame = Instance.new("Frame")
+placeSelectorsFrame.Name = "PlaceSelectors"
+placeSelectorsFrame.Size = UDim2.new(1, -16, 0, 68)
+placeSelectorsFrame.Position = UDim2.fromOffset(8, 40)
+placeSelectorsFrame.BackgroundTransparency = 1
+placeSelectorsFrame.Parent = dockFrame
+
+local compRow = Instance.new("Frame")
+compRow.Name = "ComponentRow"
+compRow.Size = UDim2.new(1, 0, 0, 30)
+compRow.BackgroundTransparency = 1
+compRow.Parent = placeSelectorsFrame
+
+local compLayout = Instance.new("UIListLayout")
+compLayout.FillDirection = Enum.FillDirection.Horizontal
+compLayout.Padding = UDim.new(0, 6)
+compLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+compLayout.Parent = compRow
+
+local matRow = Instance.new("Frame")
+matRow.Name = "MaterialRow"
+matRow.Size = UDim2.new(1, 0, 0, 30)
+matRow.Position = UDim2.fromOffset(0, 34)
+matRow.BackgroundTransparency = 1
+matRow.Parent = placeSelectorsFrame
+
+local matLayout = Instance.new("UIListLayout")
+matLayout.FillDirection = Enum.FillDirection.Horizontal
+matLayout.Padding = UDim.new(0, 6)
+matLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+matLayout.Parent = matRow
+
+-- Mode Hint Label (Demolish / SaveBP / StampBP)
+local modeHintLabel = Instance.new("TextLabel")
+modeHintLabel.Name = "ModeHintLabel"
+modeHintLabel.Size = UDim2.new(1, -16, 0, 64)
+modeHintLabel.Position = UDim2.fromOffset(8, 42)
+modeHintLabel.BackgroundTransparency = 1
+modeHintLabel.TextColor3 = COLOR_TEXT
+modeHintLabel.Font = Enum.Font.GothamMedium
+modeHintLabel.TextSize = 13
+modeHintLabel.TextWrapped = true
+modeHintLabel.Visible = false
+modeHintLabel.Parent = dockFrame
+
+-- Slide-Up Blueprints Drawer
+local bpDrawerFrame = Instance.new("Frame")
+bpDrawerFrame.Name = "BlueprintsDrawer"
+bpDrawerFrame.Size = UDim2.fromOffset(440, 260)
+bpDrawerFrame.AnchorPoint = Vector2.new(0.5, 1)
+bpDrawerFrame.Position = UDim2.new(0.5, 0, 1, -138)
+bpDrawerFrame.BackgroundColor3 = COLOR_BG_DARK
+bpDrawerFrame.BackgroundTransparency = 0.06
+bpDrawerFrame.Visible = false
+bpDrawerFrame.Parent = screenGui
+addCorner(bpDrawerFrame, 10)
+addStroke(bpDrawerFrame, COLOR_ACCENT, 1.5)
+
+local bpDrawerHeader = Instance.new("TextLabel")
+bpDrawerHeader.Size = UDim2.new(1, -48, 0, 32)
+bpDrawerHeader.Position = UDim2.fromOffset(12, 4)
+bpDrawerHeader.BackgroundTransparency = 1
+bpDrawerHeader.TextColor3 = COLOR_TEXT
+bpDrawerHeader.Font = Enum.Font.GothamBold
+bpDrawerHeader.TextSize = 14
+bpDrawerHeader.TextXAlignment = Enum.TextXAlignment.Left
+bpDrawerHeader.Text = "Saved Blueprints (0/12)"
+bpDrawerHeader.Parent = bpDrawerFrame
+
+local bpDrawerCloseBtn = Instance.new("TextButton")
+bpDrawerCloseBtn.Size = UDim2.fromOffset(26, 26)
+bpDrawerCloseBtn.Position = UDim2.new(1, -34, 0, 7)
+bpDrawerCloseBtn.BackgroundColor3 = COLOR_BG_BTN
+bpDrawerCloseBtn.TextColor3 = COLOR_TEXT
+bpDrawerCloseBtn.Font = Enum.Font.GothamBold
+bpDrawerCloseBtn.TextSize = 13
+bpDrawerCloseBtn.Text = "X"
+bpDrawerCloseBtn.Parent = bpDrawerFrame
+addCorner(bpDrawerCloseBtn, 6)
+
+local bpScroll = Instance.new("ScrollingFrame")
+bpScroll.Name = "BlueprintList"
+bpScroll.Size = UDim2.new(1, -16, 1, -44)
+bpScroll.Position = UDim2.fromOffset(8, 38)
+bpScroll.BackgroundTransparency = 1
+bpScroll.BorderSizePixel = 0
+bpScroll.ScrollBarThickness = 5
+bpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+bpScroll.CanvasSize = UDim2.fromOffset(0, 0)
+bpScroll.Parent = bpDrawerFrame
+
+local bpScrollLayout = Instance.new("UIListLayout")
+bpScrollLayout.Padding = UDim.new(0, 6)
+bpScrollLayout.Parent = bpScroll
+
+-- Save Blueprint Inline Popup
+local savePopupFrame = Instance.new("Frame")
+savePopupFrame.Name = "SaveBlueprintPopup"
+savePopupFrame.Size = UDim2.fromOffset(340, 140)
+savePopupFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+savePopupFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+savePopupFrame.BackgroundColor3 = COLOR_BG_DARK
+savePopupFrame.Active = true
+savePopupFrame.ZIndex = 30
+savePopupFrame.Visible = false
+savePopupFrame.Parent = screenGui
+addCorner(savePopupFrame, 10)
+addStroke(savePopupFrame, COLOR_SAVE_HIGHLIGHT, 2)
+
+local savePopupTitle = Instance.new("TextLabel")
+savePopupTitle.Size = UDim2.new(1, -24, 0, 26)
+savePopupTitle.Position = UDim2.fromOffset(12, 10)
+savePopupTitle.BackgroundTransparency = 1
+savePopupTitle.TextColor3 = COLOR_TEXT
+savePopupTitle.Font = Enum.Font.GothamBold
+savePopupTitle.TextSize = 15
+savePopupTitle.TextXAlignment = Enum.TextXAlignment.Left
+savePopupTitle.Text = "Save Assembly as Blueprint"
+savePopupTitle.ZIndex = 31
+savePopupTitle.Parent = savePopupFrame
+
+local saveNameInput = Instance.new("TextBox")
+saveNameInput.Name = "BlueprintNameInput"
+saveNameInput.Size = UDim2.new(1, -24, 0, 34)
+saveNameInput.Position = UDim2.fromOffset(12, 46)
+saveNameInput.BackgroundColor3 = COLOR_BG_PANEL
+saveNameInput.TextColor3 = COLOR_TEXT
+saveNameInput.PlaceholderColor3 = COLOR_MUTED
+saveNameInput.Font = Enum.Font.GothamMedium
+saveNameInput.TextSize = 14
+saveNameInput.PlaceholderText = "Enter blueprint name (max 28 chars)..."
+saveNameInput.ClearTextOnFocus = false
+saveNameInput.Text = ""
+saveNameInput.ZIndex = 31
+saveNameInput.Parent = savePopupFrame
+addCorner(saveNameInput, 6)
+addStroke(saveNameInput, Color3.fromRGB(78, 88, 110), 1)
+
+local saveConfirmBtn = Instance.new("TextButton")
+saveConfirmBtn.Size = UDim2.fromOffset(150, 32)
+saveConfirmBtn.Position = UDim2.fromOffset(12, 94)
+saveConfirmBtn.BackgroundColor3 = COLOR_ACCENT
+saveConfirmBtn.TextColor3 = COLOR_TEXT
+saveConfirmBtn.Font = Enum.Font.GothamBold
+saveConfirmBtn.TextSize = 13
+saveConfirmBtn.Text = "Save Blueprint"
+saveConfirmBtn.Active = true
+saveConfirmBtn.ZIndex = 31
+saveConfirmBtn.Parent = savePopupFrame
+addCorner(saveConfirmBtn, 6)
+
+local saveCancelBtn = Instance.new("TextButton")
+saveCancelBtn.Size = UDim2.fromOffset(150, 32)
+saveCancelBtn.Position = UDim2.new(1, -162, 0, 94)
+saveCancelBtn.BackgroundColor3 = COLOR_BG_BTN
+saveCancelBtn.TextColor3 = COLOR_TEXT
+saveCancelBtn.Font = Enum.Font.GothamBold
+saveCancelBtn.TextSize = 13
+saveCancelBtn.Text = "Cancel"
+saveCancelBtn.Active = true
+saveCancelBtn.ZIndex = 31
+saveCancelBtn.Parent = savePopupFrame
+addCorner(saveCancelBtn, 6)
+
+-- UI Refresh Functions
+local componentButtons: { [Types.ComponentId]: TextButton } = {}
+local rebuildMaterialPills: () -> ()
+local refreshDockVisuals: () -> ()
+local rebuildBlueprintListUI: () -> ()
+
+local function ensureValidSelectedMaterial()
+	if BuildCatalog.IsMaterialAllowedForComponent(selectedComponent, selectedMaterial) then
+		return
+	end
+	selectedMaterial = getFirstAllowedMaterial(selectedComponent)
+end
+
+local function refreshGhostAppearance()
+	local compDef = ComponentCatalog.TryGet(selectedComponent)
+	if compDef ~= nil then
+		placeGhostPart.Size = compDef.Size
+	end
+	local matDef = MaterialCatalog.TryGet(selectedMaterial)
+	if matDef ~= nil then
+		placeGhostPart.Material = matDef.RobloxMaterial
+	end
+end
+
+local function setBuildSubMode(newMode: BuildMode)
+	activeMode = newMode
+	hideAll3DPreviews()
+	if newMode ~= "SaveBP" then
+		savePopupFrame.Visible = false
+		pendingSaveAssemblyId = nil
+	end
+	if newMode == "StampBP" then
+		local bp = selectedBlueprint
+		if bp ~= nil then
+			buildStampGhost(bp)
+		else
+			activeMode = "Place"
+		end
+	end
+	refreshDockVisuals()
+end
+
+local function setDrawerOpen(open: boolean)
+	isDrawerOpen = open
+	bpDrawerFrame.Visible = isBuildMode and isDrawerOpen
+	refreshDockVisuals()
+end
+
+local function refreshBlueprintsFromServer()
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return listBlueprintsRemote:InvokeServer()
+		end)
+		if ok then
+			savedBlueprints = parseBlueprintList(res)
+			rebuildBlueprintListUI()
+		end
+	end)
+end
+
+rebuildMaterialPills = function()
+	for _, child in ipairs(matRow:GetChildren()) do
 		if child:IsA("TextButton") then
 			child:Destroy()
 		end
 	end
 
 	ensureValidSelectedMaterial()
-	local compDef: Types.ComponentDef = ComponentCatalog.Get(selectedComponent)
-	local allowed: { Types.MaterialId } = compDef.AllowedMaterials
 
-	for i = 1, #allowed do
-		local matId: Types.MaterialId = allowed[i]
-		local costMap = BuildCatalog.GetBuildCost(selectedComponent, matId)
-		local costQty = if costMap ~= nil and costMap[matId] ~= nil then costMap[matId] else 0
-		local isSelected = (matId == selectedMaterial)
+	for i = 1, #ALL_MATERIAL_IDS do
+		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
+		if BuildCatalog.IsMaterialAllowedForComponent(selectedComponent, matId) then
+			local matDef = MaterialCatalog.TryGet(matId)
+			local displayName = if matDef ~= nil then matDef.DisplayName else matId
+			local owned = getMaterialCount(matId)
+			local isSelected = (matId == selectedMaterial)
+			local canAfford = canAffordPair(selectedComponent, matId)
 
-		local pill = Instance.new("TextButton")
-		pill.Name = `Mat_{matId}`
-		pill.LayoutOrder = i
-		pill.Size = UDim2.new(0, 108, 0, 32)
-		pill.BackgroundColor3 = if isSelected then COLOR_ACCENT_ACTIVE else COLOR_BG_CARD
-		pill.BorderSizePixel = 0
-		pill.Font = Enum.Font.GothamMedium
-		pill.TextSize = 11
-		pill.TextColor3 = COLOR_TEXT_PRIMARY
-		pill.Text = `{matId} ({costQty})`
-		pill.AutoButtonColor = true
-		pill.Parent = materialRow
-		addCorner(pill, 6)
-		addStroke(pill, if isSelected then COLOR_ACCENT_STROKE else COLOR_STROKE, if isSelected then 1.5 else 1)
+			local btn = Instance.new("TextButton")
+			btn.Name = "Mat_" .. matId
+			btn.Size = UDim2.fromOffset(136, 26)
+			btn.BackgroundColor3 = if isSelected then COLOR_ACCENT else COLOR_BG_PANEL
+			btn.TextColor3 = if canAfford then COLOR_TEXT else COLOR_MUTED
+			btn.Font = if isSelected then Enum.Font.GothamBold else Enum.Font.GothamMedium
+			btn.TextSize = 11
+			btn.Text = string.format("%s (%d)", displayName, owned)
+			btn.Parent = matRow
+			addCorner(btn, 6)
 
-		pill.MouseButton1Click:Connect(function()
-			selectedMaterial = matId
-			isDemolishMode = false
-			rebuildMaterialPills()
-			refreshGhostAppearance()
-			updateStatusStrip()
+			btn.MouseButton1Click:Connect(function()
+				selectedMaterial = matId
+				refreshGhostAppearance()
+				rebuildMaterialPills()
+			end)
+		end
+	end
+end
+
+rebuildBlueprintListUI = function()
+	for _, child in ipairs(bpScroll:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextLabel") then
+			child:Destroy()
+		end
+	end
+
+	bpDrawerHeader.Text = string.format("Saved Blueprints (%d/12)", #savedBlueprints)
+
+	if #savedBlueprints == 0 then
+		local emptyLabel = Instance.new("TextLabel")
+		emptyLabel.Size = UDim2.new(1, 0, 0, 60)
+		emptyLabel.BackgroundTransparency = 1
+		emptyLabel.TextColor3 = COLOR_MUTED
+		emptyLabel.Font = Enum.Font.GothamMedium
+		emptyLabel.TextSize = 13
+		emptyLabel.TextWrapped = true
+		emptyLabel.Text = "No blueprints saved yet. Press [C] Save BP and click one of your structures."
+		emptyLabel.Parent = bpScroll
+		return
+	end
+
+	for i = 1, #savedBlueprints do
+		local bp = savedBlueprints[i]
+		local row = Instance.new("Frame")
+		row.Name = "BP_" .. bp.BlueprintId
+		row.Size = UDim2.new(1, -6, 0, 52)
+		row.BackgroundColor3 = COLOR_BG_PANEL
+		row.Parent = bpScroll
+		addCorner(row, 6)
+
+		local isActive = (selectedBlueprint ~= nil and selectedBlueprint.BlueprintId == bp.BlueprintId and activeMode == "StampBP")
+		if isActive then
+			addStroke(row, COLOR_ACCENT, 1.5)
+		end
+
+		local titleLabel = Instance.new("TextLabel")
+		titleLabel.Size = UDim2.new(1, -124, 0, 22)
+		titleLabel.Position = UDim2.fromOffset(10, 4)
+		titleLabel.BackgroundTransparency = 1
+		titleLabel.TextColor3 = COLOR_TEXT
+		titleLabel.Font = Enum.Font.GothamBold
+		titleLabel.TextSize = 13
+		titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+		titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		titleLabel.Text = string.format("%s (%d parts)", bp.Name, bp.PartCount)
+		titleLabel.Parent = row
+
+		local affordable = canAffordBlueprint(bp)
+		local costLabel = Instance.new("TextLabel")
+		costLabel.Size = UDim2.new(1, -124, 0, 20)
+		costLabel.Position = UDim2.fromOffset(10, 26)
+		costLabel.BackgroundTransparency = 1
+		costLabel.TextColor3 = if affordable then COLOR_MUTED else COLOR_INVALID
+		costLabel.Font = Enum.Font.Gotham
+		costLabel.TextSize = 11
+		costLabel.TextXAlignment = Enum.TextXAlignment.Left
+		costLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		costLabel.Text = formatBlueprintCost(bp)
+		costLabel.Parent = row
+
+		local stampBtn = Instance.new("TextButton")
+		stampBtn.Size = UDim2.fromOffset(66, 30)
+		stampBtn.Position = UDim2.new(1, -108, 0.5, -15)
+		stampBtn.BackgroundColor3 = COLOR_ACCENT
+		stampBtn.TextColor3 = COLOR_TEXT
+		stampBtn.Font = Enum.Font.GothamBold
+		stampBtn.TextSize = 12
+		stampBtn.Text = "Stamp"
+		stampBtn.Parent = row
+		addCorner(stampBtn, 6)
+
+		stampBtn.MouseButton1Click:Connect(function()
+			selectedBlueprint = bp
+			setDrawerOpen(false)
+			setBuildSubMode("StampBP")
+		end)
+
+		local delBtn = Instance.new("TextButton")
+		delBtn.Size = UDim2.fromOffset(30, 30)
+		delBtn.Position = UDim2.new(1, -36, 0.5, -15)
+		delBtn.BackgroundColor3 = Color3.fromRGB(160, 48, 48)
+		delBtn.TextColor3 = COLOR_TEXT
+		delBtn.Font = Enum.Font.GothamBold
+		delBtn.TextSize = 12
+		delBtn.Text = "X"
+		delBtn.Parent = row
+		addCorner(delBtn, 6)
+
+		delBtn.MouseButton1Click:Connect(function()
+			if isRequestPending then
+				return
+			end
+			isRequestPending = true
+			task.spawn(function()
+				local ok, res = pcall(function()
+					return deleteBlueprintRemote:InvokeServer(bp.BlueprintId)
+				end)
+				isRequestPending = false
+				handleActionResult("DeleteBlueprint", ok, res, true)
+				if ok then
+					if selectedBlueprint ~= nil and selectedBlueprint.BlueprintId == bp.BlueprintId then
+						selectedBlueprint = nil
+						if activeMode == "StampBP" then
+							setBuildSubMode("Place")
+						end
+					end
+					refreshBlueprintsFromServer()
+				end
+			end)
 		end)
 	end
 end
 
-local function refreshDockVisuals(): ()
-	for i = 1, #COMPONENT_ORDER do
-		local compId: Types.ComponentId = COMPONENT_ORDER[i]
-		local entry = componentButtons[compId]
-		if entry ~= nil then
-			local active = (not isDemolishMode) and (selectedComponent == compId)
-			entry.Button.BackgroundColor3 = if active then COLOR_ACCENT_ACTIVE else COLOR_BG_CARD
-			entry.Stroke.Color = if active then COLOR_ACCENT_STROKE else COLOR_STROKE
-			entry.Stroke.Thickness = if active then 1.5 else 1
+refreshDockVisuals = function()
+	toggleBuildBtn.Text = if isBuildMode then "[B] Exit Build" else "[B] Build"
+	toggleBuildBtn.BackgroundColor3 = if isBuildMode then COLOR_ACCENT else COLOR_BG_DARK
+	dockFrame.Visible = isBuildMode
+	bpDrawerFrame.Visible = isBuildMode and isDrawerOpen
+
+	placeModeBtn.BackgroundColor3 = if activeMode == "Place" then COLOR_ACCENT else COLOR_BG_BTN
+	demolishModeBtn.BackgroundColor3 = if activeMode == "Demolish" then Color3.fromRGB(190, 56, 56) else COLOR_BG_BTN
+	saveBPModeBtn.BackgroundColor3 = if activeMode == "SaveBP" then Color3.fromRGB(0, 145, 185) else COLOR_BG_BTN
+	blueprintsDrawerBtn.BackgroundColor3 = if (isDrawerOpen or activeMode == "StampBP") then COLOR_ACCENT else COLOR_BG_BTN
+
+	controlsReadout.Text = string.format("Yaw: %d° (R / Shift+R)  |  Grid: %gs (G)", yawDegrees, getGridSnapSize())
+
+	for i = 1, #BuildCatalog.ComponentOrder do
+		local compId: Types.ComponentId = BuildCatalog.ComponentOrder[i]
+		local btn: TextButton? = componentButtons[compId]
+		if btn ~= nil then
+			btn.BackgroundColor3 = if compId == selectedComponent then COLOR_ACCENT else COLOR_BG_PANEL
 		end
 	end
 
-	demolishToggleButton.BackgroundColor3 = if isDemolishMode then COLOR_DEMOLISH_ACTIVE else COLOR_BG_CARD
-	demolishToggleStroke.Color = if isDemolishMode then COLOR_DEMOLISH_STROKE else COLOR_STROKE
-	demolishToggleStroke.Thickness = if isDemolishMode then 1.5 else 1
-
-	toggleBuildButton.Text = if isBuildMode then "[B] Build: ON" else "[B] Build"
-	toggleBuildButton.BackgroundColor3 = if isBuildMode then COLOR_ACCENT_ACTIVE else COLOR_BG_DARK
-	toggleBuildStroke.Color = if isBuildMode then COLOR_ACCENT_STROKE else COLOR_STROKE
-
-	buildDock.Visible = isBuildMode
-	updateStatusStrip()
+	if activeMode == "Place" then
+		placeSelectorsFrame.Visible = true
+		modeHintLabel.Visible = false
+	else
+		placeSelectorsFrame.Visible = false
+		modeHintLabel.Visible = true
+		if activeMode == "Demolish" then
+			modeHintLabel.Text = "Demolish Mode: Hover any of your placed parts and Left-Click to demolish (75% material refund)."
+		elseif activeMode == "SaveBP" then
+			modeHintLabel.Text = "Save Blueprint Mode: Hover one of your structures (highlighted cyan) and Left-Click to save it."
+		elseif activeMode == "StampBP" then
+			local bp = selectedBlueprint
+			if bp ~= nil then
+				modeHintLabel.Text = string.format(
+					"Stamping \"%s\" (%d parts) — Cost: %s  |  Left-Click to stamp, R/Shift+R to rotate.",
+					bp.Name,
+					bp.PartCount,
+					formatBlueprintCost(bp)
+				)
+			else
+				modeHintLabel.Text = "Select a blueprint from [N] Blueprints to stamp."
+			end
+		end
+	end
 end
 
--- Build Component Row buttons.
-for i = 1, #COMPONENT_ORDER do
-	local compId: Types.ComponentId = COMPONENT_ORDER[i]
-	local compDef: Types.ComponentDef = ComponentCatalog.Get(compId)
+-- Build Component Pills Once
+for i = 1, #BuildCatalog.ComponentOrder do
+	local compId: Types.ComponentId = BuildCatalog.ComponentOrder[i]
+	local compDef = ComponentCatalog.TryGet(compId)
+	local label = if compDef ~= nil then compDef.DisplayName else compId
+	local sampleMat: Types.MaterialId = getFirstAllowedMaterial(compId)
+	local cost = getTotalCostForPair(compId, sampleMat)
 
 	local btn = Instance.new("TextButton")
-	btn.Name = `Comp_{compId}`
-	btn.LayoutOrder = i
-	btn.Size = UDim2.new(0, 90, 0, 34)
-	btn.BackgroundColor3 = COLOR_BG_CARD
-	btn.BorderSizePixel = 0
-	btn.Font = Enum.Font.GothamMedium
+	btn.Name = "Comp_" .. compId
+	btn.Size = UDim2.fromOffset(142, 26)
+	btn.BackgroundColor3 = COLOR_BG_PANEL
+	btn.TextColor3 = COLOR_TEXT
+	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 12
-	btn.TextColor3 = COLOR_TEXT_PRIMARY
-	btn.Text = compDef.DisplayName
-	btn.AutoButtonColor = true
-	btn.Parent = componentRow
+	btn.Text = string.format("%s (%d)", label, cost)
+	btn.Parent = compRow
 	addCorner(btn, 6)
-	local stroke = addStroke(btn, COLOR_STROKE, 1)
 
-	componentButtons[compId] = {
-		Button = btn,
-		Stroke = stroke,
-	}
-
+	componentButtons[compId] = btn
 	btn.MouseButton1Click:Connect(function()
 		selectedComponent = compId
-		isDemolishMode = false
-		rebuildMaterialPills()
+		setBuildSubMode("Place")
 		refreshGhostAppearance()
+		rebuildMaterialPills()
 		refreshDockVisuals()
 	end)
 end
 
--- [V] Demolish button in Component Row.
-demolishToggleButton = Instance.new("TextButton")
-demolishToggleButton.Name = "DemolishToggleButton"
-demolishToggleButton.LayoutOrder = #COMPONENT_ORDER + 1
-demolishToggleButton.Size = UDim2.new(0, 96, 0, 34)
-demolishToggleButton.BackgroundColor3 = COLOR_BG_CARD
-demolishToggleButton.BorderSizePixel = 0
-demolishToggleButton.Font = Enum.Font.GothamBold
-demolishToggleButton.TextSize = 12
-demolishToggleButton.TextColor3 = COLOR_TEXT_PRIMARY
-demolishToggleButton.Text = "[V] Demolish"
-demolishToggleButton.AutoButtonColor = true
-demolishToggleButton.Parent = componentRow
-addCorner(demolishToggleButton, 6)
-demolishToggleStroke = addStroke(demolishToggleButton, COLOR_STROKE, 1)
-
--- [B] Exit button in Component Row.
-local exitBuildButton = Instance.new("TextButton")
-exitBuildButton.Name = "ExitBuildButton"
-exitBuildButton.LayoutOrder = #COMPONENT_ORDER + 2
-exitBuildButton.Size = UDim2.new(0, 74, 0, 34)
-exitBuildButton.BackgroundColor3 = COLOR_EXIT
-exitBuildButton.BorderSizePixel = 0
-exitBuildButton.Font = Enum.Font.GothamBold
-exitBuildButton.TextSize = 12
-exitBuildButton.TextColor3 = COLOR_TEXT_PRIMARY
-exitBuildButton.Text = "[B] Exit"
-exitBuildButton.AutoButtonColor = true
-exitBuildButton.Parent = componentRow
-addCorner(exitBuildButton, 6)
-addStroke(exitBuildButton, COLOR_STROKE, 1)
-
-local function setBuildMode(enabled: boolean): ()
+-- Toggle Build Mode
+local function setBuildMode(enabled: boolean)
 	isBuildMode = enabled
 	if not enabled then
-		isDemolishMode = false
-		currentCandidatePos = nil
-		currentCandidateInRange = false
-		hoveredDemolishPartId = nil
-		ghostPart.Parent = nil
-		demolishSelectionBox.Adornee = nil
+		isDrawerOpen = false
+		savePopupFrame.Visible = false
+		pendingSaveAssemblyId = nil
+		hideAll3DPreviews()
 	else
+		refreshGhostAppearance()
 		rebuildMaterialPills()
-		refreshGhostAppearance()
+		refreshBlueprintsFromServer()
+		if activeMode == "StampBP" and selectedBlueprint ~= nil then
+			buildStampGhost(selectedBlueprint)
+		end
 	end
 	refreshDockVisuals()
 end
 
-local function toggleDemolishMode(): ()
-	if not isBuildMode then
-		return
-	end
-	isDemolishMode = not isDemolishMode
-	if isDemolishMode then
-		ghostPart.Parent = nil
-		currentCandidatePos = nil
-		currentCandidateInRange = false
-	else
-		demolishSelectionBox.Adornee = nil
-		hoveredDemolishPartId = nil
-		refreshGhostAppearance()
-	end
-	refreshDockVisuals()
-end
-
-toggleBuildButton.MouseButton1Click:Connect(function()
+-- Button Connections
+toggleBuildBtn.MouseButton1Click:Connect(function()
 	setBuildMode(not isBuildMode)
 end)
 
-exitBuildButton.MouseButton1Click:Connect(function()
-	setBuildMode(false)
+placeModeBtn.MouseButton1Click:Connect(function()
+	setBuildSubMode("Place")
 end)
 
-demolishToggleButton.MouseButton1Click:Connect(function()
-	toggleDemolishMode()
+demolishModeBtn.MouseButton1Click:Connect(function()
+	setBuildSubMode(if activeMode == "Demolish" then "Place" else "Demolish")
 end)
 
-local function getLocalRootPosition(): Vector3?
-	local character = localPlayer.Character
-	if character == nil then
-		return nil
-	end
-	local rootInst: Instance? = character:FindFirstChild("HumanoidRootPart")
-	if rootInst == nil or not rootInst:IsA("BasePart") then
-		return nil
-	end
-	return rootInst.Position
-end
+saveBPModeBtn.MouseButton1Click:Connect(function()
+	setBuildSubMode(if activeMode == "SaveBP" then "Place" else "SaveBP")
+end)
 
-local function parseBuildResult(rawResult: unknown): (boolean, string)
-	if typeof(rawResult) ~= "table" then
-		return false, "Invalid server response"
+blueprintsDrawerBtn.MouseButton1Click:Connect(function()
+	local nextOpen = not isDrawerOpen
+	setDrawerOpen(nextOpen)
+	if nextOpen then
+		refreshBlueprintsFromServer()
 	end
-	local resultTable = rawResult :: { [unknown]: unknown }
-	local rawSuccess: unknown = resultTable["Success"]
-	local rawMessage: unknown = resultTable["Message"]
-	local ok = (typeof(rawSuccess) == "boolean" and rawSuccess == true)
-	local msg = if typeof(rawMessage) == "string" then rawMessage else "Action completed"
-	return ok, msg
-end
+end)
 
-local function performPlaceAction(): ()
-	if isActionInFlight or currentCandidatePos == nil then
+bpDrawerCloseBtn.MouseButton1Click:Connect(function()
+	setDrawerOpen(false)
+end)
+
+saveCancelBtn.MouseButton1Down:Connect(function()
+	savePopupFrame.Visible = false
+	pendingSaveAssemblyId = nil
+end)
+
+local function submitSaveBlueprint()
+	local asmId = pendingSaveAssemblyId
+	if asmId == nil or isRequestPending then
 		return
 	end
-	if not currentCandidateInRange then
-		showFeedback("Too far away to build", false)
-		return
-	end
+	local enteredName = saveNameInput.Text
+	savePopupFrame.Visible = false
+	isRequestPending = true
 
-	local targetPos = currentCandidatePos
-	local compId: Types.ComponentId = selectedComponent
-	local matId: Types.MaterialId = selectedMaterial
-	local yaw = currentYaw
-
-	isActionInFlight = true
-	local okCall, rawResult = pcall(function(): unknown
-		return PlacePartRemote:InvokeServer({
-			ComponentId = compId,
-			MaterialId = matId,
-			WorldPos = BuildCatalog.Vec3ToData(targetPos),
-			RotY = yaw,
-		})
+	task.spawn(function()
+		local ok, res = pcall(function()
+			return saveBlueprintRemote:InvokeServer(asmId, enteredName)
+		end)
+		pendingSaveAssemblyId = nil
+		isRequestPending = false
+		handleActionResult("SaveBlueprint", ok, res, true)
+		if ok and typeof(res) == "table" then
+			local tbl = res :: { [unknown]: unknown }
+			if tbl["Success"] == true then
+				refreshBlueprintsFromServer()
+			end
+		end
 	end)
-	isActionInFlight = false
-
-	if not okCall then
-		showFeedback("Build request failed", false)
-		return
-	end
-
-	local success, message = parseBuildResult(rawResult)
-	if not success then
-		showFeedback(message, false)
-	end
 end
 
-local function performDemolishAction(): ()
-	if isActionInFlight or hoveredDemolishPartId == nil then
-		return
-	end
+saveConfirmBtn.MouseButton1Down:Connect(function()
+	submitSaveBlueprint()
+end)
 
-	local partId = hoveredDemolishPartId
-	isActionInFlight = true
-	local okCall, rawResult = pcall(function(): unknown
-		return DemolishPartRemote:InvokeServer(partId)
-	end)
-	isActionInFlight = false
-
-	if not okCall then
-		showFeedback("Demolish request failed", false)
-		return
-	end
-
-	local success, message = parseBuildResult(rawResult)
-	if not success then
-		showFeedback(message, false)
-	else
-		showFeedback(message, true)
-	end
-end
-
--- === Input Handling ===
-UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
-	if gameProcessed then
-		return
-	end
-
-	if input.UserInputType == Enum.UserInputType.Keyboard then
-		if input.KeyCode == Enum.KeyCode.B then
-			setBuildMode(not isBuildMode)
-		elseif isBuildMode and input.KeyCode == Enum.KeyCode.R then
-			local shiftHeld = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-				or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
-			local step = if shiftHeld then 90 else 15
-			currentYaw = BuildCatalog.NormalizeYaw(currentYaw + step)
-			updateStatusStrip()
-		elseif isBuildMode and input.KeyCode == Enum.KeyCode.G then
-			gridPresetIndex = (gridPresetIndex % #GRID_PRESETS) + 1
-			updateStatusStrip()
-		elseif isBuildMode and input.KeyCode == Enum.KeyCode.V then
-			toggleDemolishMode()
-		end
-	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-		if not isBuildMode then
-			return
-		end
-		if isDemolishMode then
-			performDemolishAction()
-		else
-			performPlaceAction()
-		end
+saveNameInput.FocusLost:Connect(function(enterPressed: boolean)
+	if enterPressed and savePopupFrame.Visible then
+		submitSaveBlueprint()
 	end
 end)
 
--- === RenderStepped 3D Preview & Demolish Highlight ===
-RunService.RenderStepped:Connect(function()
-	if not isBuildMode then
-		if ghostPart.Parent ~= nil then
-			ghostPart.Parent = nil
-		end
-		if demolishSelectionBox.Adornee ~= nil then
-			demolishSelectionBox.Adornee = nil
-		end
-		return
-	end
-
+-- Mouse Raycast Helper
+local function raycastFromMouse(includeList: { Instance }): RaycastResult?
 	local camera = Workspace.CurrentCamera
 	if camera == nil then
+		return nil
+	end
+	local mousePos = UserInputService:GetMouseLocation()
+	local unitRay = camera:ViewportPointToRay(mousePos.X, mousePos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = includeList
+	params.IgnoreWater = true
+	return Workspace:Raycast(unitRay.Origin, unitRay.Direction * 250, params)
+end
+
+local function getPlacementSurfaceTargets(): { Instance }
+	local targets: { Instance } = { kingdomWorldFolder, assembliesFolder, Workspace.Terrain }
+	local baseplate = Workspace:FindFirstChild("Baseplate")
+	if baseplate ~= nil then
+		table.insert(targets, baseplate)
+	end
+	return targets
+end
+
+-- Per-Frame 3D Preview Loop
+RunService.RenderStepped:Connect(function()
+	if not isBuildMode or savePopupFrame.Visible then
+		if placeGhostPart.Parent ~= nil then
+			placeGhostPart.Parent = nil
+		end
+		if activeHighlight.Enabled then
+			activeHighlight.Enabled = false
+		end
 		return
 	end
 
-	local mousePos = UserInputService:GetMouseLocation()
-	local unitRay = camera:ViewportPointToRay(mousePos.X, mousePos.Y)
-	local rayDir = unitRay.Direction * RAY_DISTANCE
+	local rootPos = getCharacterRootPosition()
 
-	if isDemolishMode then
-		if ghostPart.Parent ~= nil then
-			ghostPart.Parent = nil
+	if activeMode == "Place" then
+		activeHighlight.Enabled = false
+		local hit = raycastFromMouse(getPlacementSurfaceTargets())
+		if hit == nil then
+			placeGhostPart.Parent = nil
+			lastPlacePos = nil
+			lastPlaceInRange = false
+			return
 		end
-		currentCandidatePos = nil
-		currentCandidateInRange = false
 
-		local demolishParams = RaycastParams.new()
-		demolishParams.FilterType = Enum.RaycastFilterType.Include
-		demolishParams.FilterDescendantsInstances = { assembliesFolder }
+		local compDef = ComponentCatalog.TryGet(selectedComponent)
+		local size = if compDef ~= nil then compDef.Size else Vector3.new(4, 4, 4)
+		local normalOffset = BuildCatalog.GetNormalHalfExtent(size, yawDegrees, hit.Normal)
+		local rawPos = hit.Position + hit.Normal * normalOffset
+		local snappedPos = snapPlacementPosition(rawPos, hit.Normal, getGridSnapSize())
 
-		local hit = Workspace:Raycast(unitRay.Origin, rayDir, demolishParams)
+		local inRange = rootPos ~= nil and (snappedPos - rootPos).Magnitude <= BuildCatalog.MaxPlaceDistance
+		local valid = inRange and canAffordSingle()
+
+		placeGhostPart.Size = size
+		placeGhostPart.CFrame = CFrame.new(snappedPos) * CFrame.Angles(0, math.rad(yawDegrees), 0)
+		local tint = if valid then COLOR_VALID else COLOR_INVALID
+		placeGhostPart.Color = tint
+		placeGhostBox.Color3 = tint
+		placeGhostBox.SurfaceColor3 = tint
+		if placeGhostPart.Parent == nil then
+			placeGhostPart.Parent = Workspace
+		end
+
+		lastPlacePos = snappedPos
+		lastPlaceInRange = inRange
+	elseif activeMode == "Demolish" then
+		placeGhostPart.Parent = nil
+		local hit = raycastFromMouse({ assembliesFolder })
 		if hit ~= nil and hit.Instance:IsA("BasePart") then
-			local rawPartId: unknown = hit.Instance:GetAttribute("PartId")
-			if typeof(rawPartId) == "string" then
-				hoveredDemolishPartId = rawPartId
-				demolishSelectionBox.Adornee = hit.Instance
+			local part = hit.Instance
+			local inRange = rootPos ~= nil and (part.Position - rootPos).Magnitude <= BuildCatalog.MaxDemolishDistance
+			if inRange then
+				hoveredDemolishPart = part
+				activeHighlight.Adornee = part
+				activeHighlight.FillColor = COLOR_INVALID
+				activeHighlight.OutlineColor = COLOR_INVALID
+				activeHighlight.Enabled = true
 				return
 			end
 		end
-
-		hoveredDemolishPartId = nil
-		demolishSelectionBox.Adornee = nil
-		return
-	end
-
-	-- Place Mode: hide demolish highlight and update 15-degree surface-flush ghost preview.
-	if demolishSelectionBox.Adornee ~= nil then
-		demolishSelectionBox.Adornee = nil
-	end
-	hoveredDemolishPartId = nil
-
-	local placeFilter: { Instance } = { kingdomWorldFolder, assembliesFolder, Workspace.Terrain }
-	local baseplate: Instance? = Workspace:FindFirstChild("Baseplate")
-	if baseplate ~= nil then
-		table.insert(placeFilter, baseplate)
-	end
-
-	local placeParams = RaycastParams.new()
-	placeParams.FilterType = Enum.RaycastFilterType.Include
-	placeParams.FilterDescendantsInstances = placeFilter
-
-	local hit = Workspace:Raycast(unitRay.Origin, rayDir, placeParams)
-	if hit == nil then
-		currentCandidatePos = nil
-		currentCandidateInRange = false
-		if ghostPart.Parent ~= nil then
-			ghostPart.Parent = nil
+		hoveredDemolishPart = nil
+		activeHighlight.Enabled = false
+	elseif activeMode == "SaveBP" then
+		placeGhostPart.Parent = nil
+		local hit = raycastFromMouse({ assembliesFolder })
+		if hit ~= nil then
+			local asmModel = findAssemblyModelForPart(hit.Instance)
+			if asmModel ~= nil then
+				hoveredSaveAssembly = asmModel
+				activeHighlight.Adornee = asmModel
+				activeHighlight.FillColor = COLOR_SAVE_HIGHLIGHT
+				activeHighlight.OutlineColor = COLOR_SAVE_HIGHLIGHT
+				activeHighlight.Enabled = true
+				return
+			end
 		end
-		return
-	end
-
-	local compDef: Types.ComponentDef = ComponentCatalog.Get(selectedComponent)
-	local hitNormal = hit.Normal
-	local normalOffset = BuildCatalog.GetNormalHalfExtent(compDef.Size, currentYaw, hitNormal)
-	local rawPos = hit.Position + hitNormal * normalOffset
-	local gridSize = GRID_PRESETS[gridPresetIndex]
-
-	local candidatePos: Vector3
-	if math.abs(hitNormal.Y) >= 0.75 then
-		local snapped = BuildCatalog.SnapPosition(rawPos, gridSize)
-		candidatePos = Vector3.new(snapped.X, rawPos.Y, snapped.Z)
-	else
-		local snappedY = math.floor(rawPos.Y / gridSize + 0.5) * gridSize
-		local horizNormal = Vector3.new(hitNormal.X, 0, hitNormal.Z)
-		if horizNormal.Magnitude > 1e-4 then
-			local nUnit = horizNormal.Unit
-			local tangent = Vector3.new(-nUnit.Z, 0, nUnit.X)
-			local nCoord = rawPos:Dot(nUnit)
-			local tCoord = rawPos:Dot(tangent)
-			local snappedT = math.floor(tCoord / gridSize + 0.5) * gridSize
-			local flushXZ = nUnit * nCoord + tangent * snappedT
-			candidatePos = Vector3.new(flushXZ.X, snappedY, flushXZ.Z)
-		else
-			local snapped = BuildCatalog.SnapPosition(rawPos, gridSize)
-			candidatePos = Vector3.new(snapped.X, snappedY, snapped.Z)
+		hoveredSaveAssembly = nil
+		activeHighlight.Enabled = false
+	elseif activeMode == "StampBP" then
+		placeGhostPart.Parent = nil
+		activeHighlight.Enabled = false
+		local bp = selectedBlueprint
+		if bp == nil then
+			destroyStampGhost()
+			return
 		end
-	end
+		if stampGhostModel == nil then
+			buildStampGhost(bp)
+		end
 
-	currentCandidatePos = candidatePos
+		local hit = raycastFromMouse(getPlacementSurfaceTargets())
+		if hit == nil then
+			lastStampAnchor = nil
+			lastStampInRange = false
+			if stampGhostModel ~= nil then
+				stampGhostModel.Parent = nil
+			end
+			return
+		end
 
-	local rootPos = getLocalRootPosition()
-	local inRange = (rootPos ~= nil) and ((rootPos - candidatePos).Magnitude <= BuildCatalog.MaxPlaceDistance)
-	currentCandidateInRange = inRange
+		local snapped = BuildCatalog.SnapPosition(hit.Position, getGridSnapSize())
+		local anchorPos = Vector3.new(snapped.X, hit.Position.Y, snapped.Z)
+		local inRange = rootPos ~= nil and (anchorPos - rootPos).Magnitude <= BuildCatalog.MaxPlaceDistance
+		local valid = inRange and canAffordBlueprint(bp)
+		local tint = if valid then COLOR_VALID else COLOR_INVALID
+		local yawCF = CFrame.Angles(0, math.rad(yawDegrees), 0)
 
-	ghostPart.CFrame = CFrame.new(candidatePos) * CFrame.Angles(0, math.rad(currentYaw), 0)
-	local indicatorColor = if inRange then COLOR_GHOST_VALID else COLOR_GHOST_INVALID
-	ghostSelectionBox.Color3 = indicatorColor
-	ghostSelectionBox.SurfaceColor3 = indicatorColor
+		for i = 1, #stampGhostParts do
+			local entry = stampGhostParts[i]
+			local relPos = BuildCatalog.DataToVec3(entry.Spec.RelPos)
+			local relRot = BuildCatalog.DataToVec3(entry.Spec.RelRot)
+			local worldPos = anchorPos + yawCF:VectorToWorldSpace(relPos)
+			local partRot = yawCF * CFrame.Angles(math.rad(relRot.X), math.rad(relRot.Y), math.rad(relRot.Z))
+			entry.Part.CFrame = CFrame.new(worldPos) * partRot
+			entry.Part.Color = tint
+		end
 
-	if ghostPart.Parent == nil then
-		ghostPart.Parent = Workspace
+		if stampGhostModel ~= nil and stampGhostModel.Parent == nil then
+			stampGhostModel.Parent = Workspace
+		end
+		lastStampAnchor = anchorPos
+		lastStampInRange = inRange
 	end
 end)
 
--- Initial setup.
-rebuildMaterialPills()
-refreshGhostAppearance()
-refreshDockVisuals()
+-- Input Handling
+UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+	if gameProcessed or UserInputService:GetFocusedTextBox() ~= nil then
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.B then
+		setBuildMode(not isBuildMode)
+		return
+	end
+
+	if not isBuildMode then
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.Escape then
+		if savePopupFrame.Visible then
+			savePopupFrame.Visible = false
+			pendingSaveAssemblyId = nil
+		elseif isDrawerOpen then
+			setDrawerOpen(false)
+		else
+			setBuildMode(false)
+		end
+		return
+	end
+
+	if savePopupFrame.Visible then
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.R then
+		local shiftHeld = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+		local step = if shiftHeld then 90 else YAW_STEP_DEGREES
+		yawDegrees = BuildCatalog.NormalizeYaw(yawDegrees + step)
+		refreshDockVisuals()
+	elseif input.KeyCode == Enum.KeyCode.G then
+		gridSnapIndex = (gridSnapIndex % #BuildCatalog.GridSnapPresets) + 1
+		refreshDockVisuals()
+	elseif input.KeyCode == Enum.KeyCode.V then
+		setBuildSubMode(if activeMode == "Demolish" then "Place" else "Demolish")
+	elseif input.KeyCode == Enum.KeyCode.C then
+		setBuildSubMode(if activeMode == "SaveBP" then "Place" else "SaveBP")
+	elseif input.KeyCode == Enum.KeyCode.N then
+		local nextOpen = not isDrawerOpen
+		setDrawerOpen(nextOpen)
+		if nextOpen then
+			refreshBlueprintsFromServer()
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if isRequestPending then
+			return
+		end
+
+		if activeMode == "Place" then
+			local targetPos = lastPlacePos
+			if targetPos == nil then
+				showBuildToast("Aim at the ground or a structure to place.", true)
+				return
+			end
+			if not lastPlaceInRange then
+				showBuildToast("Too far away to place (max 40 studs).", true)
+				return
+			end
+			if not canAffordSingle() then
+				showBuildToast("Not enough " .. selectedMaterial .. " to place " .. selectedComponent .. ".", true)
+				return
+			end
+			isRequestPending = true
+			task.spawn(function()
+				local ok, res = pcall(function()
+					return placePartRemote:InvokeServer({
+						ComponentId = selectedComponent,
+						MaterialId = selectedMaterial,
+						WorldPos = BuildCatalog.Vec3ToData(targetPos),
+						RotY = yawDegrees,
+					})
+				end)
+				isRequestPending = false
+				handleActionResult("PlacePart", ok, res, false)
+			end)
+		elseif activeMode == "Demolish" then
+			local part = hoveredDemolishPart
+			if part == nil then
+				return
+			end
+			local partIdAttr = part:GetAttribute("PartId")
+			if typeof(partIdAttr) ~= "string" then
+				return
+			end
+			isRequestPending = true
+			task.spawn(function()
+				local ok, res = pcall(function()
+					return demolishPartRemote:InvokeServer(partIdAttr)
+				end)
+				isRequestPending = false
+				handleActionResult("DemolishPart", ok, res, true)
+			end)
+		elseif activeMode == "SaveBP" then
+			local asmModel = hoveredSaveAssembly
+			if asmModel == nil then
+				showBuildToast("Hover one of your structures to save it as a blueprint.", true)
+				return
+			end
+			local asmAttr = asmModel:GetAttribute("AssemblyId")
+			pendingSaveAssemblyId = if typeof(asmAttr) == "string" and #asmAttr > 0 then asmAttr else asmModel.Name
+			saveNameInput.Text = ""
+			savePopupFrame.Visible = true
+			saveNameInput:CaptureFocus()
+		elseif activeMode == "StampBP" then
+			local bp = selectedBlueprint
+			local anchorPos = lastStampAnchor
+			if bp == nil then
+				return
+			end
+			if anchorPos == nil then
+				showBuildToast("Aim at the ground to stamp this blueprint.", true)
+				return
+			end
+			if not lastStampInRange then
+				showBuildToast("Too far away to stamp (max 40 studs).", true)
+				return
+			end
+			if not canAffordBlueprint(bp) then
+				showBuildToast("Not enough materials to stamp \"" .. bp.Name .. "\".", true)
+				return
+			end
+			isRequestPending = true
+			task.spawn(function()
+				local ok, res = pcall(function()
+					return stampBlueprintRemote:InvokeServer({
+						BlueprintId = bp.BlueprintId,
+						AnchorPos = BuildCatalog.Vec3ToData(anchorPos),
+						WorldPos = BuildCatalog.Vec3ToData(anchorPos),
+						RotY = yawDegrees,
+						Yaw = yawDegrees,
+					})
+				end)
+				isRequestPending = false
+				handleActionResult("StampBlueprint", ok, res, true)
+			end)
+		end
+	end
+end)
+
+-- Remote Listeners
+economyUpdatedRemote.OnClientEvent:Connect(function(snapshot: unknown)
+	parseInventorySnapshot(snapshot)
+	if isBuildMode then
+		rebuildMaterialPills()
+		if isDrawerOpen then
+			rebuildBlueprintListUI()
+		end
+	end
+end)
+
+blueprintsUpdatedRemote.OnClientEvent:Connect(function(rawList: unknown)
+	savedBlueprints = parseBlueprintList(rawList)
+	rebuildBlueprintListUI()
+end)
+
+-- Initial Bootstrap
+task.spawn(function()
+	local ok, snapshot = pcall(function()
+		return getEconomySnapshotRemote:InvokeServer()
+	end)
+	if ok then
+		parseInventorySnapshot(snapshot)
+	end
+	rebuildMaterialPills()
+	refreshGhostAppearance()
+	refreshDockVisuals()
+	refreshBlueprintsFromServer()
+end)
+
+print("[War-Ever] BuildController 0.4 active")

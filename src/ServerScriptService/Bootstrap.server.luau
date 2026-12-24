@@ -1,6 +1,6 @@
 --!strict
 -- src/ServerScriptService/Bootstrap.server.luau
--- Idempotent server-side folder and remote bootstrapper for War-Ever (Prototype 0.3).
+-- Idempotent server-side folder and remote bootstrapper for War-Ever (Prototype 0.4).
 -- Creates all runtime containers and remotes synchronously on frame 0.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -19,6 +19,7 @@ local REMOTE_EVENT_NAMES: { string } = {
 	"ToastNotification",
 	"OpenWorkshopUI",
 	"AssemblyUpdated",
+	"BlueprintsUpdated",
 }
 
 local REMOTE_FUNCTION_NAMES: { string } = {
@@ -27,6 +28,10 @@ local REMOTE_FUNCTION_NAMES: { string } = {
 	"EquipTool",
 	"PlacePart",
 	"DemolishPart",
+	"SaveBlueprint",
+	"ListBlueprints",
+	"DeleteBlueprint",
+	"StampBlueprint",
 }
 
 local function ensureFolder(parent: Instance, folderName: string): Folder
@@ -119,4 +124,4 @@ for i = 1, #WORKSPACE_FOLDER_NAMES do
 	ensureFolder(Workspace, WORKSPACE_FOLDER_NAMES[i])
 end
 
-print("[War-Ever] Bootstrap 0.3 complete")
+print("[War-Ever] Bootstrap 0.4 complete")
