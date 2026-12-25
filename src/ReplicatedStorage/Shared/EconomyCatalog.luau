@@ -5,7 +5,7 @@
 
 local Types = require(script.Parent.Types)
 
-local BASE_MAX_CARRY_WEIGHT = 500
+local BASE_MAX_CARRY_WEIGHT = 1000
 
 local ALL_MATERIAL_IDS: { Types.MaterialId } = {
 	"WoodLog",
@@ -204,15 +204,16 @@ local RECIPES: { [Types.RecipeId]: Types.RecipeDef } = {
 	},
 }
 
+-- Prototype playtest starter pack
 local STARTER_INVENTORY: Types.InventoryMap = {
-	WoodLog = 8,
-	WoodPlank = 0,
-	Stone = 8,
-	StoneBlock = 0,
-	ClayBrick = 0,
-	IronOre = 0,
-	Coal = 0,
-	IronIngot = 0,
+	WoodLog = 30,
+	WoodPlank = 30,
+	Stone = 30,
+	StoneBlock = 25,
+	ClayBrick = 20,
+	IronOre = 15,
+	Coal = 15,
+	IronIngot = 20,
 }
 
 local TOOL_BY_STRING: { [string]: Types.ToolDef? } = {}

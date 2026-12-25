@@ -1,6 +1,6 @@
 --!strict
 -- src/ReplicatedStorage/Shared/Types.luau
--- Zero-import leaf type contract module for War-Ever (Prototypes 0.1, 0.2, 0.3 & 0.4).
+-- Zero-import leaf type contract module for War-Ever (Prototypes 0.1, 0.2, 0.3, 0.4 & 0.5).
 -- Compatible with the standard Roblox Studio --!strict solver and luau-lsp.
 
 -- === Prototype 0.1 Types ===
@@ -196,6 +196,45 @@ export type BlueprintActionResult = {
 	BlueprintId: string?,
 	AssemblyId: string?,
 	PlacedCount: number?,
+}
+
+-- === Prototype 0.5 Modular Unit & Kinematic Vehicle Types ===
+
+export type DerivedUnitStats = {
+	PartCount: number,
+	CoreCount: number,
+	WheelCount: number,
+	CargoCrateCount: number,
+	DryMass: number,
+	CargoWeight: number,
+	TotalMass: number,
+	TotalPower: number,
+	MaxMoveSpeed: number,
+	TurnRateDegPerSec: number,
+	CargoCapacity: number,
+	MaxIntegrity: number,
+	IsMobile: boolean,
+	StatusNote: string,
+}
+
+export type UnitSnapshot = {
+	UnitId: string, -- matches AssemblyId
+	AssemblyId: string,
+	Name: string,
+	OwnerUserId: number,
+	Position: Vec3Data,
+	Yaw: number,
+	IsMoving: boolean,
+	TargetPos: Vec3Data?,
+	Cargo: InventoryMap,
+	Stats: DerivedUnitStats,
+}
+
+export type UnitActionResult = {
+	Success: boolean,
+	Message: string,
+	UnitId: string?,
+	Snapshot: UnitSnapshot?,
 }
 
 local Types = {}

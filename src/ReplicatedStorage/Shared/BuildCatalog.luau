@@ -1,7 +1,7 @@
 --!strict
 -- src/ReplicatedStorage/Shared/BuildCatalog.luau
--- Static building palette, material costs/refunds, placement/structural constants,
--- and 15-degree OBB / SAT geometry helpers for War-Ever (Prototype 0.3.1).
+-- Static building & modular unit palette, material costs/refunds, placement/structural constants,
+-- and 15-degree OBB / SAT geometry helpers for War-Ever (Prototype 0.5).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -25,6 +25,9 @@ local COMPONENT_ORDER: { Types.ComponentId } = {
 	"Floor",
 	"Beam",
 	"Roof",
+	"UnitCore",
+	"Wheel",
+	"CargoCrate",
 }
 
 local GRID_SNAP_PRESETS: { number } = {
@@ -39,6 +42,9 @@ local COMPONENT_COSTS: { [Types.ComponentId]: number? } = {
 	Floor = 3,
 	Beam = 2,
 	Roof = 3,
+	UnitCore = 4,
+	Wheel = 2,
+	CargoCrate = 3,
 }
 
 local BUILDABLE_BY_STRING: { [string]: Types.ComponentId? } = {}
@@ -94,6 +100,10 @@ end
 
 function BuildCatalog.IsBuildableComponent(value: unknown): boolean
 	return BuildCatalog.TryGetBuildableComponent(value) ~= nil
+end
+
+function BuildCatalog.IsUnitComponent(componentId: Types.ComponentId): boolean
+	return componentId == "UnitCore" or componentId == "Wheel" or componentId == "CargoCrate"
 end
 
 function BuildCatalog.IsMaterialAllowedForComponent(

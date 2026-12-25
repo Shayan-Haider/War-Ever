@@ -1,903 +1,1378 @@
 --!strict
 -- src/StarterPlayer/StarterPlayerScripts/EconomyHUD.client.luau
--- Procedural dark HUD (Compact Collapsible Top Resource Bar, Tool Hotbar, Toast Banner, Workshop & Forge Modal)
--- for War-Ever (Prototype 0.3.1).
+-- Milestone 0.5.5: Unified Minimalist HUD, 1-8 Quick-Access Bar, Contextual Mini-Pill, Compartment Bag, and Workshop Modal.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
+local StarterPlayer = game:GetService("StarterPlayer")
 local UserInputService = game:GetService("UserInputService")
-
--- Ensure Shared modules have replicated before static require() calls.
-local sharedFolder: Instance? = ReplicatedStorage:WaitForChild("Shared", 15)
-if sharedFolder == nil then
-	error("[War-Ever][EconomyHUD] Timed out waiting for ReplicatedStorage.Shared")
-end
-sharedFolder:WaitForChild("Types", 15)
-sharedFolder:WaitForChild("MaterialCatalog", 15)
-sharedFolder:WaitForChild("EconomyCatalog", 15)
+local TweenService = game:GetService("TweenService")
 
 local Types = require(ReplicatedStorage.Shared.Types)
 local MaterialCatalog = require(ReplicatedStorage.Shared.MaterialCatalog)
+local ComponentCatalog = require(ReplicatedStorage.Shared.ComponentCatalog)
 local EconomyCatalog = require(ReplicatedStorage.Shared.EconomyCatalog)
+local BuildCatalog = require(ReplicatedStorage.Shared.BuildCatalog)
+local ClientState = require(StarterPlayer.StarterPlayerScripts.Client.ClientState)
 
-type MaterialChipUI = {
-	CountLabel: TextLabel,
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local GetEconomySnapshotRF = Remotes:WaitForChild("GetEconomySnapshot") :: RemoteFunction
+local ProcessRecipeRF = Remotes:WaitForChild("ProcessRecipe") :: RemoteFunction
+local EquipToolRF = Remotes:WaitForChild("EquipTool") :: RemoteFunction
+local DeleteBlueprintRF = Remotes:WaitForChild("DeleteBlueprint") :: RemoteFunction
+local RecallUnitRF = Remotes:WaitForChild("RecallUnit") :: RemoteFunction
+local TransferUnitCargoRF = Remotes:WaitForChild("TransferUnitCargo") :: RemoteFunction
+
+local EconomyUpdatedRE = Remotes:WaitForChild("EconomyUpdated") :: RemoteEvent
+local ToastNotificationRE = Remotes:WaitForChild("ToastNotification") :: RemoteEvent
+local OpenWorkshopUIRE = Remotes:WaitForChild("OpenWorkshopUI") :: RemoteEvent
+
+local localPlayer = Players.LocalPlayer
+local playerGui = localPlayer:WaitForChild("PlayerGui") :: PlayerGui
+
+-- Theme
+local C_BG = Color3.fromRGB(18, 22, 30)
+local C_SURFACE = Color3.fromRGB(28, 33, 44)
+local C_CARD = Color3.fromRGB(38, 44, 58)
+local C_BTN = Color3.fromRGB(50, 58, 76)
+local C_ACCENT = Color3.fromRGB(66, 158, 255)
+local C_GREEN = Color3.fromRGB(52, 190, 114)
+local C_GOLD = Color3.fromRGB(234, 184, 52)
+local C_CYAN = Color3.fromRGB(54, 198, 214)
+local C_DANGER = Color3.fromRGB(186, 62, 62)
+local C_TEXT = Color3.fromRGB(238, 242, 248)
+local C_MUTED = Color3.fromRGB(160, 170, 186)
+local C_BORDER = Color3.fromRGB(68, 78, 98)
+
+local ALL_MATERIALS: { Types.MaterialId } = {
+	"WoodLog" :: Types.MaterialId,
+	"WoodPlank" :: Types.MaterialId,
+	"Stone" :: Types.MaterialId,
+	"StoneBlock" :: Types.MaterialId,
+	"ClayBrick" :: Types.MaterialId,
+	"IronOre" :: Types.MaterialId,
+	"Coal" :: Types.MaterialId,
+	"IronIngot" :: Types.MaterialId,
 }
 
-type ToolChipUI = {
-	Button: TextButton,
-	Stroke: UIStroke,
+local BAG_TABS: { ClientState.BagTab } = {
+	"Resources" :: ClientState.BagTab,
+	"Tools" :: ClientState.BagTab,
+	"Blocks" :: ClientState.BagTab,
+	"Blueprints" :: ClientState.BagTab,
+	"Units" :: ClientState.BagTab,
 }
 
-type RecipeCardUI = {
-	Recipe: Types.RecipeDef,
-	CostLabel: TextLabel,
-	ActionButton: TextButton,
+local DIGIT_KEYS: { Enum.KeyCode } = {
+	Enum.KeyCode.One,
+	Enum.KeyCode.Two,
+	Enum.KeyCode.Three,
+	Enum.KeyCode.Four,
+	Enum.KeyCode.Five,
+	Enum.KeyCode.Six,
+	Enum.KeyCode.Seven,
+	Enum.KeyCode.Eight,
 }
 
-local localPlayer: Player? = Players.LocalPlayer
-if localPlayer == nil then
-	return
+local SHORT_BLOCKS: { [Types.ComponentId]: string } = {
+	Foundation = "Found",
+	Wall = "Wall",
+	Floor = "Floor",
+	Beam = "Beam",
+	Roof = "Roof",
+	UnitCore = "Core",
+	Wheel = "Wheel",
+	CargoCrate = "Crate",
+}
+
+local SHORT_TOOLS: { [Types.ToolId]: string } = {
+	BareHands = "Hands",
+	StoneAxe = "St.Axe",
+	StonePickaxe = "St.Pick",
+	IronAxe = "Ir.Axe",
+	IronPickaxe = "Ir.Pick",
+}
+
+-- Per-block chosen material inside Blocks tab
+local chosenBlockMat: { [Types.ComponentId]: Types.MaterialId } = {}
+for i = 1, #BuildCatalog.ComponentOrder do
+	local cid: Types.ComponentId = BuildCatalog.ComponentOrder[i]
+	local def = ComponentCatalog.Get(cid)
+	chosenBlockMat[cid] = def.DefaultMaterial
 end
 
-local playerGuiInst: Instance? = localPlayer:WaitForChild("PlayerGui", 15)
-if playerGuiInst == nil or not playerGuiInst:IsA("PlayerGui") then
-	error("[War-Ever][EconomyHUD] Missing PlayerGui")
-end
-local playerGui: PlayerGui = playerGuiInst
+local pendingPinItem: ClientState.QuickSlotItem? = nil
+local isWorkshopOpen = false
+local toastSeq = 0
 
-local function waitForFolder(parent: Instance, folderName: string): Folder
-	local inst: Instance? = parent:WaitForChild(folderName, 15)
-	if inst == nil or not inst:IsA("Folder") then
-		error(`[War-Ever][EconomyHUD] Missing Folder '{folderName}' under {parent:GetFullName()}`)
+-- UI Builders
+local function round(obj: GuiObject, px: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, px)
+	c.Parent = obj
+end
+
+local function stroke(obj: GuiObject, col: Color3, thick: number): UIStroke
+	local s = Instance.new("UIStroke")
+	s.Color = col
+	s.Thickness = thick
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
+end
+
+local function makeFrame(parent: Instance, name: string, size: UDim2, pos: UDim2, bg: Color3, radius: number?): Frame
+	local f = Instance.new("Frame")
+	f.Name = name
+	f.Size = size
+	f.Position = pos
+	f.BackgroundColor3 = bg
+	f.BorderSizePixel = 0
+	f.ClipsDescendants = true
+	f.Parent = parent
+	if radius ~= nil and radius > 0 then
+		round(f, radius)
 	end
-	return inst
+	return f
 end
 
-local function waitForRemoteEvent(parent: Instance, remoteName: string): RemoteEvent
-	local inst: Instance? = parent:WaitForChild(remoteName, 15)
-	if inst == nil or not inst:IsA("RemoteEvent") then
-		error(`[War-Ever][EconomyHUD] Missing RemoteEvent '{remoteName}' under {parent:GetFullName()}`)
+local function makeLabel(
+	parent: Instance,
+	text: string,
+	size: UDim2,
+	pos: UDim2,
+	font: Enum.Font,
+	textSize: number,
+	color: Color3,
+	xAlign: Enum.TextXAlignment?
+): TextLabel
+	local l = Instance.new("TextLabel")
+	l.Size = size
+	l.Position = pos
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.Font = font
+	l.TextSize = textSize
+	l.TextColor3 = color
+	l.TextXAlignment = if xAlign ~= nil then xAlign else Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = parent
+	return l
+end
+
+local function makeBtn(
+	parent: Instance,
+	text: string,
+	size: UDim2,
+	pos: UDim2,
+	bg: Color3,
+	textColor: Color3,
+	textSize: number,
+	radius: number?
+): TextButton
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = pos
+	b.BackgroundColor3 = bg
+	b.TextColor3 = textColor
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = textSize
+	b.Text = text
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = true
+	b.ClipsDescendants = true
+	b.Parent = parent
+	if radius ~= nil and radius > 0 then
+		round(b, radius)
 	end
-	return inst
+	return b
 end
 
-local function waitForRemoteFunction(parent: Instance, remoteName: string): RemoteFunction
-	local inst: Instance? = parent:WaitForChild(remoteName, 15)
-	if inst == nil or not inst:IsA("RemoteFunction") then
-		error(`[War-Ever][EconomyHUD] Missing RemoteFunction '{remoteName}' under {parent:GetFullName()}`)
+local function clearChildren(container: Instance)
+	local list = container:GetChildren()
+	for i = 1, #list do
+		if list[i]:IsA("GuiObject") then
+			list[i]:Destroy()
+		end
 	end
-	return inst
 end
 
-local remotesFolder = waitForFolder(ReplicatedStorage, "Remotes")
-local EconomyUpdatedRemote = waitForRemoteEvent(remotesFolder, "EconomyUpdated")
-local ToastNotificationRemote = waitForRemoteEvent(remotesFolder, "ToastNotification")
-local OpenWorkshopUIRemote = waitForRemoteEvent(remotesFolder, "OpenWorkshopUI")
-
-local GetEconomySnapshotRemote = waitForRemoteFunction(remotesFolder, "GetEconomySnapshot")
-local ProcessRecipeRemote = waitForRemoteFunction(remotesFolder, "ProcessRecipe")
-local EquipToolRemote = waitForRemoteFunction(remotesFolder, "EquipTool")
-
-local ALL_MATERIAL_IDS: { Types.MaterialId } = MaterialCatalog.GetAllIds()
-local TOOL_ORDER: { Types.ToolId } = EconomyCatalog.ToolOrder
-local RECIPE_ORDER: { Types.RecipeId } = EconomyCatalog.RecipeOrder
-
-local MATERIAL_SHORT_LABELS: { [Types.MaterialId]: string } = {
-	WoodLog = "Log",
-	WoodPlank = "Plank",
-	Stone = "Stone",
-	StoneBlock = "Block",
-	ClayBrick = "Brick",
-	IronOre = "Ore",
-	Coal = "Coal",
-	IronIngot = "Ingot",
-}
-
-local HOTKEY_SLOTS: { [Enum.KeyCode]: number? } = {
-	[Enum.KeyCode.One] = 1,
-	[Enum.KeyCode.Two] = 2,
-	[Enum.KeyCode.Three] = 3,
-	[Enum.KeyCode.Four] = 4,
-	[Enum.KeyCode.Five] = 5,
-}
-
--- Theme Palette
-local COLOR_BG_DARK = Color3.fromRGB(18, 22, 28)
-local COLOR_BG_PANEL = Color3.fromRGB(26, 32, 42)
-local COLOR_BG_CARD = Color3.fromRGB(34, 41, 54)
-local COLOR_STROKE = Color3.fromRGB(58, 68, 86)
-local COLOR_TEXT_PRIMARY = Color3.fromRGB(238, 242, 248)
-local COLOR_TEXT_MUTED = Color3.fromRGB(162, 174, 192)
-local COLOR_WEIGHT_NORMAL = Color3.fromRGB(72, 174, 134)
-local COLOR_WEIGHT_AMBER = Color3.fromRGB(236, 170, 44)
-local COLOR_WEIGHT_CRITICAL = Color3.fromRGB(224, 78, 66)
-local COLOR_EQUIPPED_BG = Color3.fromRGB(38, 68, 56)
-local COLOR_EQUIPPED_STROKE = Color3.fromRGB(84, 212, 138)
-local COLOR_AFFORDABLE = Color3.fromRGB(46, 156, 94)
-local COLOR_UNAVAILABLE = Color3.fromRGB(64, 70, 82)
-local COLOR_OWNED = Color3.fromRGB(46, 66, 88)
-local COLOR_CLOSE = Color3.fromRGB(186, 64, 64)
-
-local function addCorner(parent: Instance, radius: number): UICorner
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, radius)
-	corner.Parent = parent
-	return corner
+-- Domain Lookups
+local function matColor(matId: Types.MaterialId): Color3
+	return MaterialCatalog.Get(matId).Color
 end
 
-local function addStroke(parent: Instance, color: Color3, thickness: number): UIStroke
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = color
-	stroke.Thickness = thickness
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = parent
-	return stroke
+local function matName(matId: Types.MaterialId): string
+	return MaterialCatalog.Get(matId).DisplayName
 end
 
--- Remove any existing HUD copy for idempotent startup.
-local existingGui: Instance? = playerGui:FindFirstChild("WarEverHUD")
-if existingGui ~= nil then
-	existingGui:Destroy()
+local function matWeight(matId: Types.MaterialId): number
+	return MaterialCatalog.Get(matId).Density
 end
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "WarEverHUD"
-screenGui.ResetOnSpawn = false
-screenGui.IgnoreGuiInset = false
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
-
--- === 1. Compact Collapsible Top Resource Bar ===
-local topBar = Instance.new("Frame")
-topBar.Name = "TopResourceBar"
-topBar.AnchorPoint = Vector2.new(0.5, 0)
-topBar.Position = UDim2.new(0.5, 0, 0, 6)
-topBar.Size = UDim2.new(0, 0, 0, 36)
-topBar.AutomaticSize = Enum.AutomaticSize.X
-topBar.BackgroundColor3 = COLOR_BG_DARK
-topBar.BackgroundTransparency = 0.16
-topBar.BorderSizePixel = 0
-topBar.Parent = screenGui
-addCorner(topBar, 10)
-addStroke(topBar, COLOR_STROKE, 1)
-
-local topBarContent = Instance.new("Frame")
-topBarContent.Name = "TopBarContent"
-topBarContent.Position = UDim2.new(0, 0, 0, 0)
-topBarContent.Size = UDim2.new(0, 0, 0, 30)
-topBarContent.AutomaticSize = Enum.AutomaticSize.X
-topBarContent.BackgroundTransparency = 1
-topBarContent.Parent = topBar
-
-local topBarPadding = Instance.new("UIPadding")
-topBarPadding.PaddingLeft = UDim.new(0, 8)
-topBarPadding.PaddingRight = UDim.new(0, 6)
-topBarPadding.Parent = topBarContent
-
-local topBarLayout = Instance.new("UIListLayout")
-topBarLayout.FillDirection = Enum.FillDirection.Horizontal
-topBarLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-topBarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-topBarLayout.Padding = UDim.new(0, 6)
-topBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
-topBarLayout.Parent = topBarContent
-
-local resourcesRow = Instance.new("Frame")
-resourcesRow.Name = "ResourcesRow"
-resourcesRow.LayoutOrder = 1
-resourcesRow.Size = UDim2.new(0, 0, 0, 24)
-resourcesRow.AutomaticSize = Enum.AutomaticSize.X
-resourcesRow.BackgroundTransparency = 1
-resourcesRow.Parent = topBarContent
-
-local resourcesLayout = Instance.new("UIListLayout")
-resourcesLayout.FillDirection = Enum.FillDirection.Horizontal
-resourcesLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-resourcesLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-resourcesLayout.Padding = UDim.new(0, 4)
-resourcesLayout.SortOrder = Enum.SortOrder.LayoutOrder
-resourcesLayout.Parent = resourcesRow
-
-local materialChips: { [Types.MaterialId]: MaterialChipUI? } = {}
-
-for i = 1, #ALL_MATERIAL_IDS do
-	local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
-	local matDef = MaterialCatalog.Get(matId)
-	local shortLabel = MATERIAL_SHORT_LABELS[matId]
-
-	local chip = Instance.new("Frame")
-	chip.Name = `Chip_{matId}`
-	chip.LayoutOrder = i
-	chip.Size = UDim2.new(0, 0, 0, 22)
-	chip.AutomaticSize = Enum.AutomaticSize.X
-	chip.BackgroundColor3 = COLOR_BG_PANEL
-	chip.BackgroundTransparency = 0.25
-	chip.BorderSizePixel = 0
-	chip.Parent = resourcesRow
-	addCorner(chip, 5)
-
-	local chipPadding = Instance.new("UIPadding")
-	chipPadding.PaddingLeft = UDim.new(0, 5)
-	chipPadding.PaddingRight = UDim.new(0, 6)
-	chipPadding.Parent = chip
-
-	local chipLayout = Instance.new("UIListLayout")
-	chipLayout.FillDirection = Enum.FillDirection.Horizontal
-	chipLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	chipLayout.Padding = UDim.new(0, 4)
-	chipLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	chipLayout.Parent = chip
-
-	local swatch = Instance.new("Frame")
-	swatch.Name = "Swatch"
-	swatch.LayoutOrder = 1
-	swatch.Size = UDim2.new(0, 8, 0, 8)
-	swatch.BackgroundColor3 = matDef.Color
-	swatch.BorderSizePixel = 0
-	swatch.Parent = chip
-	addCorner(swatch, 3)
-
-	local nameLabel = Instance.new("TextLabel")
-	nameLabel.Name = "NameLabel"
-	nameLabel.LayoutOrder = 2
-	nameLabel.Size = UDim2.new(0, 0, 1, 0)
-	nameLabel.AutomaticSize = Enum.AutomaticSize.X
-	nameLabel.BackgroundTransparency = 1
-	nameLabel.Font = Enum.Font.GothamMedium
-	nameLabel.Text = shortLabel
-	nameLabel.TextColor3 = COLOR_TEXT_MUTED
-	nameLabel.TextSize = 11
-	nameLabel.Parent = chip
-
-	local countLabel = Instance.new("TextLabel")
-	countLabel.Name = "CountLabel"
-	countLabel.LayoutOrder = 3
-	countLabel.Size = UDim2.new(0, 0, 1, 0)
-	countLabel.AutomaticSize = Enum.AutomaticSize.X
-	countLabel.BackgroundTransparency = 1
-	countLabel.Font = Enum.Font.GothamBold
-	countLabel.Text = "0"
-	countLabel.TextColor3 = COLOR_TEXT_PRIMARY
-	countLabel.TextSize = 12
-	countLabel.Parent = chip
-
-	materialChips[matId] = {
-		CountLabel = countLabel,
-	}
+local function invCount(matId: Types.MaterialId): number
+	local eco = ClientState.Economy
+	if eco == nil then
+		return 0
+	end
+	return eco.Inventory[matId] or 0
 end
 
-local weightLabel = Instance.new("TextLabel")
-weightLabel.Name = "WeightLabel"
-weightLabel.LayoutOrder = 2
-weightLabel.Size = UDim2.new(0, 0, 0, 22)
-weightLabel.AutomaticSize = Enum.AutomaticSize.X
-weightLabel.BackgroundTransparency = 1
-weightLabel.Font = Enum.Font.GothamBold
-weightLabel.Text = `0/{EconomyCatalog.BaseMaxCarryWeight} kg`
-weightLabel.TextColor3 = COLOR_TEXT_PRIMARY
-weightLabel.TextSize = 12
-weightLabel.Parent = topBarContent
+local function hasTool(toolId: Types.ToolId): boolean
+	if toolId == "BareHands" then
+		return true
+	end
+	local eco = ClientState.Economy
+	if eco == nil then
+		return false
+	end
+	return eco.OwnedTools[toolId] == true
+end
 
-local collapseButton = Instance.new("TextButton")
-collapseButton.Name = "CollapseButton"
-collapseButton.LayoutOrder = 3
-collapseButton.Size = UDim2.new(0, 22, 0, 22)
-collapseButton.BackgroundColor3 = COLOR_BG_PANEL
-collapseButton.BackgroundTransparency = 0.2
-collapseButton.BorderSizePixel = 0
-collapseButton.Font = Enum.Font.GothamBold
-collapseButton.Text = "▴"
-collapseButton.TextColor3 = COLOR_TEXT_MUTED
-collapseButton.TextSize = 12
-collapseButton.AutoButtonColor = true
-collapseButton.Parent = topBarContent
-addCorner(collapseButton, 5)
+local function blueprintCostSummary(bp: Types.BlueprintData): string
+	local totals: { [Types.MaterialId]: number } = {}
+	for i = 1, #bp.Parts do
+		local p = bp.Parts[i]
+		local cost = BuildCatalog.GetBuildCost(p.ComponentId, p.MaterialId)
+		if cost ~= nil then
+			for m = 1, #ALL_MATERIALS do
+				local mid: Types.MaterialId = ALL_MATERIALS[m]
+				local qty = cost[mid]
+				if qty ~= nil and qty > 0 then
+					totals[mid] = (totals[mid] or 0) + qty
+				end
+			end
+		end
+	end
+	local parts: { string } = {}
+	for m = 1, #ALL_MATERIALS do
+		local mid: Types.MaterialId = ALL_MATERIALS[m]
+		local qty = totals[mid]
+		if qty ~= nil and qty > 0 then
+			table.insert(parts, string.format("%s x%d", matName(mid), qty))
+		end
+	end
+	return if #parts > 0 then table.concat(parts, ", ") else "Free"
+end
 
-local weightTrack = Instance.new("Frame")
-weightTrack.Name = "WeightTrack"
-weightTrack.AnchorPoint = Vector2.new(0, 1)
-weightTrack.Position = UDim2.new(0, 8, 1, -2)
-weightTrack.Size = UDim2.new(1, -16, 0, 4)
-weightTrack.BackgroundColor3 = COLOR_BG_PANEL
-weightTrack.BorderSizePixel = 0
-weightTrack.ClipsDescendants = true
-weightTrack.Parent = topBar
-addCorner(weightTrack, 2)
+-- Root ScreenGui
+local oldHud = playerGui:FindFirstChild("WarEverHUD")
+if oldHud ~= nil then
+	oldHud:Destroy()
+end
 
-local weightFill = Instance.new("Frame")
-weightFill.Name = "WeightFill"
-weightFill.Position = UDim2.new(0, 0, 0, 0)
-weightFill.Size = UDim2.new(0, 0, 1, 0)
-weightFill.BackgroundColor3 = COLOR_WEIGHT_NORMAL
-weightFill.BorderSizePixel = 0
-weightFill.Parent = weightTrack
-addCorner(weightFill, 2)
+local hud = Instance.new("ScreenGui")
+hud.Name = "WarEverHUD"
+hud.ResetOnSpawn = false
+hud.IgnoreGuiInset = false
+hud.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+hud.Parent = playerGui
 
-local isTopBarCollapsed = false
+--------------------------------------------------------------------------------
+-- 1. TOP-RIGHT WEIGHT PILL (140x28)
+--------------------------------------------------------------------------------
+local weightPill = makeBtn(hud, "", UDim2.new(0, 140, 0, 28), UDim2.new(1, -14, 0, 10), C_BG, C_TEXT, 12, 7)
+weightPill.Name = "WeightPill"
+weightPill.AnchorPoint = Vector2.new(1, 0)
+weightPill.BackgroundTransparency = 0.08
+stroke(weightPill, C_BORDER, 1)
 
-collapseButton.Activated:Connect(function()
-	isTopBarCollapsed = not isTopBarCollapsed
-	resourcesRow.Visible = not isTopBarCollapsed
-	collapseButton.Text = if isTopBarCollapsed then "▾" else "▴"
+local weightText = makeLabel(
+	weightPill,
+	"0/1000 kg",
+	UDim2.new(1, -10, 1, -4),
+	UDim2.new(0, 5, 0, 0),
+	Enum.Font.GothamBold,
+	12,
+	C_TEXT,
+	Enum.TextXAlignment.Center
+)
+
+local weightBg = makeFrame(weightPill, "BarBg", UDim2.new(1, 0, 0, 3), UDim2.new(0, 0, 1, -3), C_SURFACE, 0)
+local weightFill = makeFrame(weightBg, "BarFill", UDim2.new(0, 0, 1, 0), UDim2.new(0, 0, 0, 0), C_GREEN, 0)
+
+weightPill.MouseButton1Click:Connect(function()
+	ClientState.SetBagOpen(true, "Resources")
 end)
 
--- === 2. Center-Top Toast Banner ===
-local toastFrame = Instance.new("Frame")
-toastFrame.Name = "ToastBanner"
-toastFrame.AnchorPoint = Vector2.new(0.5, 0)
-toastFrame.Position = UDim2.new(0.5, 0, 0, 48)
-toastFrame.Size = UDim2.new(0, 0, 0, 34)
-toastFrame.AutomaticSize = Enum.AutomaticSize.X
-toastFrame.BackgroundColor3 = COLOR_BG_DARK
-toastFrame.BackgroundTransparency = 1
-toastFrame.BorderSizePixel = 0
-toastFrame.Visible = false
-toastFrame.ZIndex = 10
-toastFrame.Parent = screenGui
-addCorner(toastFrame, 8)
+--------------------------------------------------------------------------------
+-- 2. CENTER-TOP TOAST BANNER
+--------------------------------------------------------------------------------
+local toastBox = makeFrame(hud, "ToastBanner", UDim2.new(0, 360, 0, 30), UDim2.new(0.5, 0, 0, 12), C_BG, 7)
+toastBox.AnchorPoint = Vector2.new(0.5, 0)
+toastBox.BackgroundTransparency = 0.08
+toastBox.Visible = false
+local toastStroke = stroke(toastBox, C_GREEN, 1.5)
+local toastText = makeLabel(
+	toastBox,
+	"",
+	UDim2.new(1, -16, 1, 0),
+	UDim2.new(0, 8, 0, 0),
+	Enum.Font.GothamMedium,
+	12,
+	C_TEXT,
+	Enum.TextXAlignment.Center
+)
 
-local toastStroke = addStroke(toastFrame, COLOR_EQUIPPED_STROKE, 1.25)
-toastStroke.Transparency = 1
+local function showToastBanner(msg: string, isError: boolean)
+	toastSeq += 1
+	local seq = toastSeq
+	toastBox.Visible = true
+	toastBox.BackgroundTransparency = 0.08
+	toastText.TextTransparency = 0
+	toastText.Text = msg
+	toastStroke.Color = if isError then C_DANGER else C_GREEN
+	toastText.TextColor3 = if isError then Color3.fromRGB(255, 165, 165) else Color3.fromRGB(185, 250, 210)
 
-local toastPadding = Instance.new("UIPadding")
-toastPadding.PaddingLeft = UDim.new(0, 16)
-toastPadding.PaddingRight = UDim.new(0, 16)
-toastPadding.Parent = toastFrame
-
-local toastLabel = Instance.new("TextLabel")
-toastLabel.Name = "ToastText"
-toastLabel.Size = UDim2.new(0, 0, 1, 0)
-toastLabel.AutomaticSize = Enum.AutomaticSize.X
-toastLabel.BackgroundTransparency = 1
-toastLabel.Font = Enum.Font.GothamBold
-toastLabel.Text = ""
-toastLabel.TextColor3 = COLOR_TEXT_PRIMARY
-toastLabel.TextTransparency = 1
-toastLabel.TextSize = 13
-toastLabel.ZIndex = 11
-toastLabel.Parent = toastFrame
-
-local toastGeneration = 0
-local activeToastTweens: { Tween } = {}
-
-local function cancelActiveToastTweens(): ()
-	for i = 1, #activeToastTweens do
-		activeToastTweens[i]:Cancel()
-	end
-	table.clear(activeToastTweens)
-end
-
-local function showToast(message: string): ()
-	if message == "" then
-		return
-	end
-
-	toastGeneration += 1
-	local currentGen = toastGeneration
-
-	cancelActiveToastTweens()
-
-	toastLabel.Text = message
-	toastFrame.Visible = true
-	toastFrame.BackgroundTransparency = 0.08
-	toastStroke.Transparency = 0.15
-	toastLabel.TextTransparency = 0
-
-	task.delay(2.2, function()
-		if toastGeneration ~= currentGen then
+	task.delay(2.4, function()
+		if toastSeq ~= seq then
 			return
 		end
-
-		local fadeInfo = TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		local bgTween = TweenService:Create(toastFrame, fadeInfo, { BackgroundTransparency = 1 })
-		local strokeTween = TweenService:Create(toastStroke, fadeInfo, { Transparency = 1 })
-		local textTween = TweenService:Create(toastLabel, fadeInfo, { TextTransparency = 1 })
-
-		table.insert(activeToastTweens, bgTween)
-		table.insert(activeToastTweens, strokeTween)
-		table.insert(activeToastTweens, textTween)
-
-		bgTween:Play()
-		strokeTween:Play()
-		textTween:Play()
-
-		bgTween.Completed:Connect(function()
-			if toastGeneration == currentGen then
-				toastFrame.Visible = false
+		local t1 = TweenService:Create(toastBox, TweenInfo.new(0.35), { BackgroundTransparency = 1 })
+		local t2 = TweenService:Create(toastText, TweenInfo.new(0.35), { TextTransparency = 1 })
+		t1:Play()
+		t2:Play()
+		t1.Completed:Connect(function()
+			if toastSeq == seq then
+				toastBox.Visible = false
 			end
 		end)
 	end)
 end
 
--- === 3. Bottom-Left Tool Hotbar ===
-local toolHotbar = Instance.new("Frame")
-toolHotbar.Name = "ToolHotbar"
-toolHotbar.AnchorPoint = Vector2.new(0, 1)
-toolHotbar.Position = UDim2.new(0, 16, 1, -16)
-toolHotbar.Size = UDim2.new(0, 0, 0, 44)
-toolHotbar.AutomaticSize = Enum.AutomaticSize.X
-toolHotbar.BackgroundColor3 = COLOR_BG_DARK
-toolHotbar.BackgroundTransparency = 0.1
-toolHotbar.BorderSizePixel = 0
-toolHotbar.Parent = screenGui
-addCorner(toolHotbar, 10)
-addStroke(toolHotbar, COLOR_STROKE, 1.5)
+--------------------------------------------------------------------------------
+-- 3. CONTEXTUAL MINI-PILL (Docked above hotbar at Y = -66)
+--------------------------------------------------------------------------------
+local miniPill = makeFrame(hud, "ContextMiniPill", UDim2.new(0, 620, 0, 32), UDim2.new(0.5, 0, 1, -66), C_BG, 8)
+miniPill.AnchorPoint = Vector2.new(0.5, 1)
+miniPill.BackgroundTransparency = 0.08
+miniPill.Visible = false
+stroke(miniPill, C_BORDER, 1)
 
-local hotbarPadding = Instance.new("UIPadding")
-hotbarPadding.PaddingLeft = UDim.new(0, 8)
-hotbarPadding.PaddingRight = UDim.new(0, 8)
-hotbarPadding.PaddingTop = UDim.new(0, 6)
-hotbarPadding.PaddingBottom = UDim.new(0, 6)
-hotbarPadding.Parent = toolHotbar
+local miniConstraint = Instance.new("UISizeConstraint")
+miniConstraint.MaxSize = Vector2.new(620, 32)
+miniConstraint.Parent = miniPill
+
+local miniPad = Instance.new("UIPadding")
+miniPad.PaddingLeft = UDim.new(0, 6)
+miniPad.PaddingRight = UDim.new(0, 6)
+miniPad.Parent = miniPill
+
+local miniList = Instance.new("UIListLayout")
+miniList.FillDirection = Enum.FillDirection.Horizontal
+miniList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+miniList.VerticalAlignment = Enum.VerticalAlignment.Center
+miniList.SortOrder = Enum.SortOrder.LayoutOrder
+miniList.Padding = UDim.new(0, 4)
+miniList.Parent = miniPill
+
+--------------------------------------------------------------------------------
+-- 4. BOTTOM-CENTER 1-8 QUICK-ACCESS BAR + [I] BAG
+--------------------------------------------------------------------------------
+local hotbar = makeFrame(hud, "QuickHotbar", UDim2.new(0, 470, 0, 52), UDim2.new(0.5, 0, 1, -12), C_BG, 9)
+hotbar.AnchorPoint = Vector2.new(0.5, 1)
+hotbar.BackgroundTransparency = 0.1
+stroke(hotbar, C_BORDER, 1)
+
+local hotbarPad = Instance.new("UIPadding")
+hotbarPad.PaddingLeft = UDim.new(0, 6)
+hotbarPad.PaddingRight = UDim.new(0, 6)
+hotbarPad.Parent = hotbar
 
 local hotbarLayout = Instance.new("UIListLayout")
 hotbarLayout.FillDirection = Enum.FillDirection.Horizontal
+hotbarLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 hotbarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-hotbarLayout.Padding = UDim.new(0, 6)
 hotbarLayout.SortOrder = Enum.SortOrder.LayoutOrder
-hotbarLayout.Parent = toolHotbar
+hotbarLayout.Padding = UDim.new(0, 4)
+hotbarLayout.Parent = hotbar
 
-local toolChips: { [Types.ToolId]: ToolChipUI? } = {}
+local slotButtons: { [number]: TextButton } = {}
+local slotStrokes: { [number]: UIStroke } = {}
 
--- === 4. Workshop & Forge Modal ===
-local workshopOverlay = Instance.new("Frame")
-workshopOverlay.Name = "WorkshopOverlay"
-workshopOverlay.Size = UDim2.new(1, 0, 1, 0)
-workshopOverlay.BackgroundColor3 = Color3.fromRGB(8, 10, 14)
-workshopOverlay.BackgroundTransparency = 0.42
-workshopOverlay.BorderSizePixel = 0
-workshopOverlay.Visible = false
-workshopOverlay.ZIndex = 20
-workshopOverlay.Parent = screenGui
+local function activateSlot(slotIdx: number)
+	local item = ClientState.ActivateQuickSlot(slotIdx)
+	if item == nil then
+		return
+	end
+	if item.Kind == "Tool" then
+		task.spawn(function()
+			local ok, res = pcall(function()
+				return EquipToolRF:InvokeServer(item.Id)
+			end)
+			if not ok then
+				ClientState.ShowToast("Failed to equip tool.", true)
+			elseif typeof(res) == "table" then
+				local tbl = res :: { [string]: unknown }
+				if tbl["Success"] == false and typeof(tbl["Message"]) == "string" then
+					ClientState.ShowToast(tbl["Message"] :: string, true)
+				end
+			end
+		end)
+	end
+end
 
-local workshopModal = Instance.new("Frame")
-workshopModal.Name = "WorkshopModal"
+for idx = 1, ClientState.MaxQuickSlots do
+	local slotBtn = makeBtn(hotbar, "", UDim2.new(0, 46, 0, 46), UDim2.new(0, 0, 0, 0), C_SURFACE, C_TEXT, 11, 6)
+	slotBtn.Name = "Slot_" .. tostring(idx)
+	slotBtn.LayoutOrder = idx
+	local st = stroke(slotBtn, C_BORDER, 1)
+	slotButtons[idx] = slotBtn
+	slotStrokes[idx] = st
+
+	slotBtn.MouseButton1Click:Connect(function()
+		activateSlot(idx)
+	end)
+end
+
+local bagBtn = makeBtn(hotbar, "[I]\nBag", UDim2.new(0, 56, 0, 46), UDim2.new(0, 0, 0, 0), C_BTN, C_TEXT, 11, 6)
+bagBtn.Name = "BagToggleButton"
+bagBtn.LayoutOrder = 9
+stroke(bagBtn, C_ACCENT, 1.2)
+bagBtn.MouseButton1Click:Connect(function()
+	ClientState.SetBagOpen(not ClientState.BagOpen, nil)
+end)
+
+--------------------------------------------------------------------------------
+-- 5. UNIFIED COMPARTMENT BAG MODAL
+--------------------------------------------------------------------------------
+local bagModal = makeFrame(hud, "CompartmentBag", UDim2.new(0.68, 0, 0.62, 0), UDim2.new(0.5, 0, 0.48, 0), C_BG, 10)
+bagModal.AnchorPoint = Vector2.new(0.5, 0.5)
+bagModal.BackgroundTransparency = 0.04
+bagModal.Visible = false
+stroke(bagModal, C_BORDER, 1.5)
+
+local bagConstraint = Instance.new("UISizeConstraint")
+bagConstraint.MinSize = Vector2.new(480, 300)
+bagConstraint.MaxSize = Vector2.new(660, 420)
+bagConstraint.Parent = bagModal
+
+local bagHeader = makeFrame(bagModal, "BagHeader", UDim2.new(1, -16, 0, 34), UDim2.new(0, 8, 0, 8), C_SURFACE, 7)
+
+local tabsHolder = makeFrame(bagHeader, "TabsHolder", UDim2.new(1, -50, 1, 0), UDim2.new(0, 4, 0, 0), C_SURFACE, 0)
+tabsHolder.BackgroundTransparency = 1
+local tabsLayout = Instance.new("UIListLayout")
+tabsLayout.FillDirection = Enum.FillDirection.Horizontal
+tabsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tabsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabsLayout.Padding = UDim.new(0, 4)
+tabsLayout.Parent = tabsHolder
+
+local tabButtons: { [ClientState.BagTab]: TextButton } = {}
+for i = 1, #BAG_TABS do
+	local tabId: ClientState.BagTab = BAG_TABS[i]
+	local tb = makeBtn(tabsHolder, tabId, UDim2.new(0, 86, 0, 26), UDim2.new(0, 0, 0, 0), C_BTN, C_TEXT, 12, 6)
+	tb.Name = "Tab_" .. tabId
+	tb.LayoutOrder = i
+	tabButtons[tabId] = tb
+	tb.MouseButton1Click:Connect(function()
+		pendingPinItem = nil
+		ClientState.SetBagTab(tabId)
+	end)
+end
+
+local bagCloseBtn = makeBtn(bagHeader, "[X]", UDim2.new(0, 38, 0, 26), UDim2.new(1, -42, 0.5, -13), C_DANGER, C_TEXT, 12, 6)
+bagCloseBtn.MouseButton1Click:Connect(function()
+	pendingPinItem = nil
+	ClientState.SetBagOpen(false, nil)
+end)
+
+-- Inline Pin-to-Slot Strip
+local pinStrip = makeFrame(bagModal, "PinPickerStrip", UDim2.new(1, -16, 0, 30), UDim2.new(0, 8, 0, 46), C_CARD, 6)
+pinStrip.Visible = false
+stroke(pinStrip, C_GOLD, 1.2)
+
+local pinLabel = makeLabel(pinStrip, "Pick Slot:", UDim2.new(0, 140, 1, 0), UDim2.new(0, 8, 0, 0), Enum.Font.GothamBold, 11, C_GOLD)
+
+local pinBtnRow = makeFrame(pinStrip, "PinButtons", UDim2.new(1, -210, 1, 0), UDim2.new(0, 150, 0, 0), C_CARD, 0)
+pinBtnRow.BackgroundTransparency = 1
+local pinBtnLayout = Instance.new("UIListLayout")
+pinBtnLayout.FillDirection = Enum.FillDirection.Horizontal
+pinBtnLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+pinBtnLayout.SortOrder = Enum.SortOrder.LayoutOrder
+pinBtnLayout.Padding = UDim.new(0, 4)
+pinBtnLayout.Parent = pinBtnRow
+
+for sIdx = 1, ClientState.MaxQuickSlots do
+	local pb = makeBtn(pinBtnRow, tostring(sIdx), UDim2.new(0, 26, 0, 22), UDim2.new(0, 0, 0, 0), C_BTN, C_TEXT, 11, 4)
+	pb.LayoutOrder = sIdx
+	pb.MouseButton1Click:Connect(function()
+		if pendingPinItem ~= nil then
+			ClientState.SetQuickSlot(sIdx, pendingPinItem)
+			ClientState.ShowToast(string.format("Pinned %s to Slot [%d]", pendingPinItem.Label, sIdx), false)
+			pendingPinItem = nil
+			pinStrip.Visible = false
+		end
+	end)
+end
+
+local pinCancelBtn = makeBtn(pinStrip, "Cancel", UDim2.new(0, 50, 0, 22), UDim2.new(1, -54, 0.5, -11), C_DANGER, C_TEXT, 10, 4)
+pinCancelBtn.MouseButton1Click:Connect(function()
+	pendingPinItem = nil
+	pinStrip.Visible = false
+end)
+
+-- Bag Body ScrollingFrame
+local bagScroll = Instance.new("ScrollingFrame")
+bagScroll.Name = "BagContentScroll"
+bagScroll.Size = UDim2.new(1, -16, 1, -58)
+bagScroll.Position = UDim2.new(0, 8, 0, 48)
+bagScroll.BackgroundColor3 = C_SURFACE
+bagScroll.BorderSizePixel = 0
+bagScroll.ClipsDescendants = true
+bagScroll.ScrollBarThickness = 6
+bagScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+bagScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+bagScroll.Parent = bagModal
+round(bagScroll, 7)
+
+local bagPad = Instance.new("UIPadding")
+bagPad.PaddingTop = UDim.new(0, 6)
+bagPad.PaddingBottom = UDim.new(0, 6)
+bagPad.PaddingLeft = UDim.new(0, 6)
+bagPad.PaddingRight = UDim.new(0, 6)
+bagPad.Parent = bagScroll
+
+local bagListLayout = Instance.new("UIListLayout")
+bagListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+bagListLayout.Padding = UDim.new(0, 6)
+bagListLayout.Parent = bagScroll
+
+local function openPinPicker(item: ClientState.QuickSlotItem)
+	pendingPinItem = item
+	pinLabel.Text = "Pin " .. item.Label .. " ->"
+	pinStrip.Visible = true
+	bagScroll.Position = UDim2.new(0, 8, 0, 80)
+	bagScroll.Size = UDim2.new(1, -16, 1, -88)
+end
+
+local function closePinPicker()
+	pendingPinItem = nil
+	pinStrip.Visible = false
+	bagScroll.Position = UDim2.new(0, 8, 0, 48)
+	bagScroll.Size = UDim2.new(1, -16, 1, -56)
+end
+
+--------------------------------------------------------------------------------
+-- 6. WORKSHOP & FORGE MODAL
+--------------------------------------------------------------------------------
+local workshopModal = makeFrame(hud, "WorkshopModal", UDim2.new(0, 460, 0, 360), UDim2.new(0.5, 0, 0.5, 0), C_BG, 10)
 workshopModal.AnchorPoint = Vector2.new(0.5, 0.5)
-workshopModal.Position = UDim2.new(0.5, 0, 0.5, 16)
-workshopModal.Size = UDim2.new(0, 700, 0, 456)
-workshopModal.BackgroundColor3 = COLOR_BG_DARK
-workshopModal.BorderSizePixel = 0
-workshopModal.ZIndex = 21
-workshopModal.Parent = workshopOverlay
-addCorner(workshopModal, 12)
-addStroke(workshopModal, COLOR_STROKE, 1.5)
+workshopModal.Visible = false
+stroke(workshopModal, C_GOLD, 1.5)
 
-local modalHeader = Instance.new("Frame")
-modalHeader.Name = "Header"
-modalHeader.Size = UDim2.new(1, 0, 0, 48)
-modalHeader.BackgroundColor3 = COLOR_BG_PANEL
-modalHeader.BorderSizePixel = 0
-modalHeader.ZIndex = 22
-modalHeader.Parent = workshopModal
-addCorner(modalHeader, 12)
+local wsHeader = makeFrame(workshopModal, "Header", UDim2.new(1, -16, 0, 32), UDim2.new(0, 8, 0, 8), C_SURFACE, 6)
+makeLabel(wsHeader, "Workshop & Forge", UDim2.new(1, -50, 1, 0), UDim2.new(0, 10, 0, 0), Enum.Font.GothamBold, 14, C_GOLD)
+local wsCloseBtn = makeBtn(wsHeader, "[X]", UDim2.new(0, 38, 0, 24), UDim2.new(1, -42, 0.5, -12), C_DANGER, C_TEXT, 11, 5)
+wsCloseBtn.MouseButton1Click:Connect(function()
+	isWorkshopOpen = false
+	workshopModal.Visible = false
+end)
 
-local headerTitle = Instance.new("TextLabel")
-headerTitle.Name = "Title"
-headerTitle.Position = UDim2.new(0, 16, 0, 0)
-headerTitle.Size = UDim2.new(1, -64, 1, 0)
-headerTitle.BackgroundTransparency = 1
-headerTitle.Font = Enum.Font.GothamBold
-headerTitle.Text = "Starter Workshop & Forge"
-headerTitle.TextColor3 = COLOR_TEXT_PRIMARY
-headerTitle.TextSize = 17
-headerTitle.TextXAlignment = Enum.TextXAlignment.Left
-headerTitle.ZIndex = 23
-headerTitle.Parent = modalHeader
+local wsScroll = Instance.new("ScrollingFrame")
+wsScroll.Name = "RecipeScroll"
+wsScroll.Size = UDim2.new(1, -16, 1, -54)
+wsScroll.Position = UDim2.new(0, 8, 0, 46)
+wsScroll.BackgroundColor3 = C_SURFACE
+wsScroll.BorderSizePixel = 0
+wsScroll.ClipsDescendants = true
+wsScroll.ScrollBarThickness = 5
+wsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+wsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+wsScroll.Parent = workshopModal
+round(wsScroll, 6)
 
-local closeButton = Instance.new("TextButton")
-closeButton.Name = "CloseButton"
-closeButton.AnchorPoint = Vector2.new(1, 0.5)
-closeButton.Position = UDim2.new(1, -10, 0.5, 0)
-closeButton.Size = UDim2.new(0, 30, 0, 30)
-closeButton.BackgroundColor3 = COLOR_CLOSE
-closeButton.BorderSizePixel = 0
-closeButton.Font = Enum.Font.GothamBold
-closeButton.Text = "X"
-closeButton.TextColor3 = COLOR_TEXT_PRIMARY
-closeButton.TextSize = 14
-closeButton.AutoButtonColor = true
-closeButton.ZIndex = 23
-closeButton.Parent = modalHeader
-addCorner(closeButton, 6)
+local wsPad = Instance.new("UIPadding")
+wsPad.PaddingTop = UDim.new(0, 6)
+wsPad.PaddingBottom = UDim.new(0, 6)
+wsPad.PaddingLeft = UDim.new(0, 6)
+wsPad.PaddingRight = UDim.new(0, 6)
+wsPad.Parent = wsScroll
 
-local function createRecipeColumn(name: string, titleText: string, posXScale: number, posXOffset: number): ScrollingFrame
-	local column = Instance.new("Frame")
-	column.Name = name
-	column.Position = UDim2.new(posXScale, posXOffset, 0, 58)
-	column.Size = UDim2.new(0.5, -18, 1, -70)
-	column.BackgroundColor3 = COLOR_BG_PANEL
-	column.BorderSizePixel = 0
-	column.ZIndex = 22
-	column.Parent = workshopModal
-	addCorner(column, 8)
-	addStroke(column, COLOR_STROKE, 1)
+local wsLayout = Instance.new("UIListLayout")
+wsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+wsLayout.Padding = UDim.new(0, 5)
+wsLayout.Parent = wsScroll
 
-	local sectionHeader = Instance.new("TextLabel")
-	sectionHeader.Name = "SectionTitle"
-	sectionHeader.Position = UDim2.new(0, 12, 0, 8)
-	sectionHeader.Size = UDim2.new(1, -24, 0, 22)
-	sectionHeader.BackgroundTransparency = 1
-	sectionHeader.Font = Enum.Font.GothamBold
-	sectionHeader.Text = titleText
-	sectionHeader.TextColor3 = COLOR_TEXT_PRIMARY
-	sectionHeader.TextSize = 14
-	sectionHeader.TextXAlignment = Enum.TextXAlignment.Left
-	sectionHeader.ZIndex = 23
-	sectionHeader.Parent = column
+local function rebuildWorkshop()
+	clearChildren(wsScroll)
+	for i = 1, #EconomyCatalog.RecipeOrder do
+		local rId: Types.RecipeId = EconomyCatalog.RecipeOrder[i]
+		local recipe = EconomyCatalog.Recipes[rId]
+		if recipe ~= nil then
+			local row = makeFrame(wsScroll, "Recipe_" .. rId, UDim2.new(1, -4, 0, 46), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+			row.LayoutOrder = i
 
-	local listScroll = Instance.new("ScrollingFrame")
-	listScroll.Name = "RecipeList"
-	listScroll.Position = UDim2.new(0, 8, 0, 34)
-	listScroll.Size = UDim2.new(1, -16, 1, -42)
-	listScroll.BackgroundTransparency = 1
-	listScroll.BorderSizePixel = 0
-	listScroll.ScrollBarThickness = 5
-	listScroll.ScrollBarImageColor3 = COLOR_STROKE
-	listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	listScroll.ZIndex = 23
-	listScroll.Parent = column
-
-	local listLayout = Instance.new("UIListLayout")
-	listLayout.FillDirection = Enum.FillDirection.Vertical
-	listLayout.Padding = UDim.new(0, 8)
-	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	listLayout.Parent = listScroll
-
-	return listScroll
-end
-
-local processList = createRecipeColumn("MaterialProcessingColumn", "Material Processing", 0, 12)
-local toolList = createRecipeColumn("ToolForgingColumn", "Tool Forging", 0.5, 6)
-
--- === Client Economy State & Server Actions ===
-local currentSnapshot: Types.PlayerEconomySnapshot? = nil
-local isActionInFlight = false
-local recipeCards: { RecipeCardUI } = {}
-
-local function formatRecipeOutput(recipe: Types.RecipeDef): string
-	if recipe.Category == "Process" then
-		local outMat: Types.MaterialId? = recipe.OutputMaterial
-		local outAmt = recipe.OutputAmount
-		if outMat ~= nil and outAmt ~= nil then
-			return `Output: +{outAmt} {MaterialCatalog.Get(outMat).DisplayName}`
-		end
-	else
-		local outTool: Types.ToolId? = recipe.OutputTool
-		if outTool ~= nil then
-			return `Unlocks: {EconomyCatalog.Tools[outTool].DisplayName}`
-		end
-	end
-	return ""
-end
-
-local function formatRecipeCosts(recipe: Types.RecipeDef, snapshot: Types.PlayerEconomySnapshot?): (string, boolean)
-	local parts: { string } = {}
-	local canAfford = true
-
-	for i = 1, #ALL_MATERIAL_IDS do
-		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
-		local required: number? = recipe.Inputs[matId]
-		if required ~= nil and required > 0 then
-			local matDef = MaterialCatalog.Get(matId)
-			local owned = 0
-			if snapshot ~= nil then
-				local ownedVal: number? = snapshot.Inventory[matId]
-				owned = if ownedVal ~= nil then ownedVal else 0
+			local inParts: { string } = {}
+			local canAfford = true
+			for m = 1, #ALL_MATERIALS do
+				local mid: Types.MaterialId = ALL_MATERIALS[m]
+				local need = recipe.Inputs[mid]
+				if need ~= nil and need > 0 then
+					table.insert(inParts, string.format("%s x%d", matName(mid), need))
+					if invCount(mid) < need then
+						canAfford = false
+					end
+				end
 			end
-			if owned < required then
-				canAfford = false
-			end
-			table.insert(parts, `{required} {matDef.DisplayName} ({owned}/{required})`)
+
+			local alreadyOwned = recipe.OutputTool ~= nil and hasTool(recipe.OutputTool)
+			makeLabel(row, recipe.DisplayName, UDim2.new(1, -96, 0, 20), UDim2.new(0, 8, 0, 4), Enum.Font.GothamBold, 12, C_TEXT)
+			makeLabel(
+				row,
+				"In: " .. table.concat(inParts, ", "),
+				UDim2.new(1, -96, 0, 18),
+				UDim2.new(0, 8, 0, 24),
+				Enum.Font.Gotham,
+				11,
+				C_MUTED
+			)
+
+			local btnLabel = if alreadyOwned then "Owned" elseif canAfford then "Craft" else "Need"
+			local btnCol = if alreadyOwned then C_SURFACE elseif canAfford then C_GREEN else C_BTN
+			local craftBtn = makeBtn(row, btnLabel, UDim2.new(0, 76, 0, 28), UDim2.new(1, -84, 0.5, -14), btnCol, C_TEXT, 12, 6)
+			craftBtn.MouseButton1Click:Connect(function()
+				if alreadyOwned then
+					return
+				end
+				task.spawn(function()
+					local ok, res = pcall(function()
+						return ProcessRecipeRF:InvokeServer(rId)
+					end)
+					if not ok then
+						ClientState.ShowToast("Craft failed.", true)
+					elseif typeof(res) == "table" then
+						local tbl = res :: { [string]: unknown }
+						local msg = if typeof(tbl["Message"]) == "string" then tbl["Message"] :: string else "Crafted."
+						ClientState.ShowToast(msg, tbl["Success"] == false)
+					end
+				end)
+			end)
 		end
 	end
-
-	return table.concat(parts, "  +  "), canAfford
 end
 
-local function renderHUD(snapshot: Types.PlayerEconomySnapshot): ()
-	currentSnapshot = snapshot
-
-	-- Update material chips.
-	for i = 1, #ALL_MATERIAL_IDS do
-		local matId: Types.MaterialId = ALL_MATERIAL_IDS[i]
-		local chip = materialChips[matId]
-		if chip ~= nil then
-			local qty: number? = snapshot.Inventory[matId]
-			chip.CountLabel.Text = tostring(if qty ~= nil then qty else 0)
-		end
-	end
-
-	-- Update sleek bottom-edge carry weight bar & inline readout.
-	local maxWeight = math.max(1, snapshot.MaxCarryWeight)
-	local ratio = math.clamp(snapshot.CarryWeight / maxWeight, 0, 1)
+--------------------------------------------------------------------------------
+-- 7. RENDER FUNCTIONS
+--------------------------------------------------------------------------------
+local function renderWeightPill()
+	local eco = ClientState.Economy
+	local cur = if eco ~= nil then eco.CarryWeight else 0
+	local maxW = if eco ~= nil and eco.MaxCarryWeight > 0 then eco.MaxCarryWeight else EconomyCatalog.BaseMaxCarryWeight
+	weightText.Text = string.format("%d/%d kg", math.floor(cur + 0.5), math.floor(maxW + 0.5))
+	local ratio = math.clamp(cur / math.max(1, maxW), 0, 1)
 	weightFill.Size = UDim2.new(ratio, 0, 1, 0)
-	weightLabel.Text = string.format("%.0f/%.0f kg", snapshot.CarryWeight, maxWeight)
+	weightFill.BackgroundColor3 = if ratio >= 0.9 then C_DANGER elseif ratio >= 0.7 then C_GOLD else C_GREEN
+end
 
-	if ratio >= 0.98 then
-		weightFill.BackgroundColor3 = COLOR_WEIGHT_CRITICAL
-	elseif ratio >= 0.80 then
-		weightFill.BackgroundColor3 = COLOR_WEIGHT_AMBER
-	else
-		weightFill.BackgroundColor3 = COLOR_WEIGHT_NORMAL
-	end
+local function renderHotbar()
+	for idx = 1, ClientState.MaxQuickSlots do
+		local btn = slotButtons[idx]
+		local st = slotStrokes[idx]
+		clearChildren(btn)
 
-	-- Update owned/equipped tool chips.
-	local equippedTool: Types.ToolId = snapshot.EquippedTool
-	for i = 1, #TOOL_ORDER do
-		local toolId: Types.ToolId = TOOL_ORDER[i]
-		local chip = toolChips[toolId]
-		if chip ~= nil then
-			local isOwned: boolean? = snapshot.OwnedTools[toolId]
-			chip.Button.Visible = (isOwned == true)
+		local isActive = ClientState.ActiveSlotIndex == idx
+		btn.BackgroundColor3 = if isActive then C_CARD else C_SURFACE
+		st.Color = if isActive then C_ACCENT else C_BORDER
+		st.Thickness = if isActive then 2 else 1
 
-			local isEquipped = (equippedTool == toolId)
-			if isEquipped then
-				chip.Button.BackgroundColor3 = COLOR_EQUIPPED_BG
-				chip.Stroke.Color = COLOR_EQUIPPED_STROKE
-				chip.Stroke.Thickness = 2
-			else
-				chip.Button.BackgroundColor3 = COLOR_BG_PANEL
-				chip.Stroke.Color = COLOR_STROKE
-				chip.Stroke.Thickness = 1
+		makeLabel(btn, tostring(idx), UDim2.new(0, 14, 0, 12), UDim2.new(0, 3, 0, 2), Enum.Font.GothamBold, 10, C_MUTED)
+
+		local item: ClientState.QuickSlotItem? = ClientState.QuickSlots[idx]
+		if item ~= nil then
+			local swatchColor = C_ACCENT
+			local countText = ""
+			if item.Kind == "Block" then
+				local mid: Types.MaterialId = if item.MaterialId ~= nil then item.MaterialId else "WoodLog"
+				swatchColor = matColor(mid)
+				countText = tostring(invCount(mid))
+			elseif item.Kind == "Tool" then
+				swatchColor = C_GOLD
+			elseif item.Kind == "Blueprint" then
+				swatchColor = C_CYAN
+				countText = "BP"
+			elseif item.Kind == "Unit" then
+				swatchColor = C_GREEN
+				countText = "U"
+			end
+
+			local sw = makeFrame(btn, "Swatch", UDim2.new(0, 10, 0, 10), UDim2.new(1, -13, 0, 3), swatchColor, 3)
+			sw.BorderSizePixel = 0
+
+			makeLabel(
+				btn,
+				item.Label,
+				UDim2.new(1, -4, 0, 14),
+				UDim2.new(0, 2, 0, 16),
+				Enum.Font.GothamBold,
+				10,
+				C_TEXT,
+				Enum.TextXAlignment.Center
+			)
+
+			if countText ~= "" then
+				makeLabel(
+					btn,
+					countText,
+					UDim2.new(1, -4, 0, 12),
+					UDim2.new(0, 2, 1, -13),
+					Enum.Font.Gotham,
+					9,
+					C_MUTED,
+					Enum.TextXAlignment.Right
+				)
 			end
 		end
 	end
+end
 
-	-- Update workshop recipe cards with live affordability & ownership.
-	for i = 1, #recipeCards do
-		local card = recipeCards[i]
-		local recipe = card.Recipe
-		local costText, canAfford = formatRecipeCosts(recipe, snapshot)
-		card.CostLabel.Text = `Cost: {costText}`
+local function renderMiniPill()
+	clearChildren(miniPill)
+	local mode = ClientState.Mode
+	if mode == "None" then
+		miniPill.Visible = false
+		return
+	end
+	miniPill.Visible = true
 
-		local alreadyOwnedTool = false
-		if recipe.Category == "Tool" then
-			local outTool: Types.ToolId? = recipe.OutputTool
-			if outTool ~= nil then
-				local ownedFlag: boolean? = snapshot.OwnedTools[outTool]
-				alreadyOwnedTool = (ownedFlag == true)
+	local order = 0
+	local function addPillBtn(text: string, width: number, bg: Color3, onClick: () -> ())
+		order += 1
+		local b = makeBtn(miniPill, text, UDim2.new(0, width, 0, 24), UDim2.new(0, 0, 0, 0), bg, C_TEXT, 11, 5)
+		b.LayoutOrder = order
+		b.MouseButton1Click:Connect(onClick)
+	end
+
+	if mode == "UnitDeploy" then
+		order += 1
+		local lbl = makeLabel(
+			miniPill,
+			"UNIT DEPLOY: Click Core Assembly",
+			UDim2.new(0, 240, 1, 0),
+			UDim2.new(0, 0, 0, 0),
+			Enum.Font.GothamBold,
+			12,
+			C_GOLD,
+			Enum.TextXAlignment.Center
+		)
+		lbl.LayoutOrder = order
+		addPillBtn("[X] Exit", 64, C_DANGER, function()
+			ClientState.SetMode("None")
+		end)
+		return
+	end
+
+	if mode == "UnitMove" then
+		order += 1
+		local lbl = makeLabel(
+			miniPill,
+			"UNIT MOVE: Click Ground",
+			UDim2.new(0, 180, 1, 0),
+			UDim2.new(0, 0, 0, 0),
+			Enum.Font.GothamBold,
+			12,
+			C_GREEN,
+			Enum.TextXAlignment.Center
+		)
+		lbl.LayoutOrder = order
+		addPillBtn("[U] Cargo", 74, C_BTN, function()
+			ClientState.SetBagOpen(true, "Units")
+		end)
+		addPillBtn("[X] Exit", 64, C_DANGER, function()
+			ClientState.SetMode("None")
+		end)
+		return
+	end
+
+	-- Build / Blueprint modes
+	addPillBtn(string.format("[R] %d°", math.floor(ClientState.RotY + 0.5)), 58, C_BTN, function()
+		ClientState.StepRotY(15)
+	end)
+	addPillBtn(string.format("[G] %gs", ClientState.GetGridSnapSize()), 56, C_BTN, function()
+		ClientState.CycleGridSnap()
+	end)
+	addPillBtn(
+		if ClientState.CenterSnap then "[F] Ctr:ON" else "[F] Ctr:OFF",
+		74,
+		if ClientState.CenterSnap then C_GREEN else C_BTN,
+		function()
+			ClientState.ToggleCenterSnap()
+		end
+	)
+	addPillBtn("[V] Del", 54, if mode == "Demolish" then C_DANGER else C_BTN, function()
+		ClientState.SetMode(if mode == "Demolish" then "Place" else "Demolish")
+	end)
+	addPillBtn("[C] Save", 60, if mode == "SaveBP" then C_CYAN else C_BTN, function()
+		ClientState.SetMode(if mode == "SaveBP" then "Place" else "SaveBP")
+	end)
+
+	if mode == "Place" then
+		local compDef = ComponentCatalog.Get(ClientState.SelectedComponentId)
+		local allowed = compDef.AllowedMaterials
+		for i = 1, math.min(#allowed, 4) do
+			local mid: Types.MaterialId = allowed[i]
+			local selected = ClientState.SelectedMaterialId == mid
+			addPillBtn(
+				string.sub(matName(mid), 1, 5),
+				46,
+				if selected then C_ACCENT else C_SURFACE,
+				function()
+					ClientState.SetSelectedMaterial(mid)
+				end
+			)
+		end
+	end
+
+	addPillBtn("[X]", 32, C_DANGER, function()
+		ClientState.SetMode("None")
+	end)
+end
+
+local function renderBagContent()
+	bagModal.Visible = ClientState.BagOpen
+	if not ClientState.BagOpen then
+		closePinPicker()
+		return
+	end
+
+	for i = 1, #BAG_TABS do
+		local tid: ClientState.BagTab = BAG_TABS[i]
+		local tb = tabButtons[tid]
+		tb.BackgroundColor3 = if ClientState.BagTab == tid then C_ACCENT else C_BTN
+	end
+
+	if pendingPinItem == nil then
+		closePinPicker()
+	end
+
+	clearChildren(bagScroll)
+	local tab = ClientState.BagTab
+
+	if tab == "Resources" then
+		local grid = makeFrame(bagScroll, "ResGrid", UDim2.new(1, -4, 0, 210), UDim2.new(0, 0, 0, 0), C_SURFACE, 0)
+		grid.BackgroundTransparency = 1
+		grid.LayoutOrder = 1
+		local gl = Instance.new("UIGridLayout")
+		gl.CellSize = UDim2.new(0.49, 0, 0, 44)
+		gl.CellPadding = UDim2.new(0.02, 0, 0, 6)
+		gl.SortOrder = Enum.SortOrder.LayoutOrder
+		gl.Parent = grid
+
+		for i = 1, #ALL_MATERIALS do
+			local mid: Types.MaterialId = ALL_MATERIALS[i]
+			local qty = invCount(mid)
+			local wt = qty * matWeight(mid)
+			local card = makeFrame(grid, "Mat_" .. mid, UDim2.new(1, 0, 1, 0), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+			card.LayoutOrder = i
+			makeFrame(card, "Swatch", UDim2.new(0, 14, 0, 28), UDim2.new(0, 8, 0.5, -14), matColor(mid), 4)
+			makeLabel(card, matName(mid), UDim2.new(1, -90, 0, 20), UDim2.new(0, 28, 0, 4), Enum.Font.GothamBold, 12, C_TEXT)
+			makeLabel(card, string.format("%.1f kg", wt), UDim2.new(1, -90, 0, 16), UDim2.new(0, 28, 0, 24), Enum.Font.Gotham, 10, C_MUTED)
+			makeLabel(
+				card,
+				"x" .. tostring(qty),
+				UDim2.new(0, 56, 1, 0),
+				UDim2.new(1, -62, 0, 0),
+				Enum.Font.GothamBold,
+				14,
+				C_TEXT,
+				Enum.TextXAlignment.Right
+			)
+		end
+		return
+	end
+
+	if tab == "Tools" then
+		for i = 1, #EconomyCatalog.ToolOrder do
+			local tid: Types.ToolId = EconomyCatalog.ToolOrder[i]
+			local def = EconomyCatalog.Tools[tid]
+			if def ~= nil then
+				local owned = hasTool(tid)
+				local equipped = ClientState.Economy ~= nil and ClientState.Economy.EquippedTool == tid
+				local row = makeFrame(bagScroll, "Tool_" .. tid, UDim2.new(1, -4, 0, 44), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+				row.LayoutOrder = i
+				makeLabel(row, def.DisplayName, UDim2.new(1, -170, 0, 20), UDim2.new(0, 10, 0, 4), Enum.Font.GothamBold, 12, C_TEXT)
+				makeLabel(
+					row,
+					if equipped then "Equipped" elseif owned then "Owned" else "Craft at Workshop",
+					UDim2.new(1, -170, 0, 16),
+					UDim2.new(0, 10, 0, 24),
+					Enum.Font.Gotham,
+					10,
+					if equipped then C_GREEN else C_MUTED
+				)
+
+				if owned then
+					local eqBtn = makeBtn(
+						row,
+						if equipped then "Active" else "Equip",
+						UDim2.new(0, 68, 0, 26),
+						UDim2.new(1, -134, 0.5, -13),
+						if equipped then C_GREEN else C_ACCENT,
+						C_TEXT,
+						11,
+						5
+					)
+					eqBtn.MouseButton1Click:Connect(function()
+						ClientState.SetMode("None")
+						task.spawn(function()
+							pcall(function()
+								EquipToolRF:InvokeServer(tid)
+							end)
+						end)
+					end)
+
+					local pinBtn = makeBtn(row, "[Pin]", UDim2.new(0, 52, 0, 26), UDim2.new(1, -60, 0.5, -13), C_BTN, C_GOLD, 11, 5)
+					pinBtn.MouseButton1Click:Connect(function()
+						openPinPicker({
+							Kind = "Tool",
+							Id = tid,
+							Label = SHORT_TOOLS[tid] or def.DisplayName,
+							MaterialId = nil,
+						})
+					end)
+				end
+			end
+		end
+		return
+	end
+
+	if tab == "Blocks" then
+		local actionsRow = makeFrame(bagScroll, "BlockActions", UDim2.new(1, -4, 0, 32), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+		actionsRow.LayoutOrder = 1
+		local delBtn = makeBtn(actionsRow, "[V] Demolish Mode", UDim2.new(0, 136, 0, 24), UDim2.new(0, 6, 0.5, -12), C_DANGER, C_TEXT, 11, 5)
+		delBtn.MouseButton1Click:Connect(function()
+			ClientState.SetMode("Demolish")
+		end)
+		local saveBtn = makeBtn(actionsRow, "[C] Save Blueprint", UDim2.new(0, 136, 0, 24), UDim2.new(0, 148, 0.5, -12), C_CYAN, C_BG, 11, 5)
+		saveBtn.MouseButton1Click:Connect(function()
+			ClientState.SetMode("SaveBP")
+		end)
+
+		local order = 2
+		local function addBlockGroup(heading: string, unitOnly: boolean)
+			order += 1
+			local hdr = makeLabel(bagScroll, heading, UDim2.new(1, -4, 0, 18), UDim2.new(0, 0, 0, 0), Enum.Font.GothamBold, 11, C_GOLD)
+			hdr.LayoutOrder = order
+
+			for i = 1, #BuildCatalog.ComponentOrder do
+				local cid: Types.ComponentId = BuildCatalog.ComponentOrder[i]
+				if BuildCatalog.IsUnitComponent(cid) == unitOnly then
+					local def = ComponentCatalog.Get(cid)
+					order += 1
+					local curMat: Types.MaterialId = chosenBlockMat[cid] or def.DefaultMaterial
+					local row = makeFrame(bagScroll, "Blk_" .. cid, UDim2.new(1, -4, 0, 48), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+					row.LayoutOrder = order
+
+					makeLabel(row, def.DisplayName, UDim2.new(0, 130, 0, 20), UDim2.new(0, 8, 0, 4), Enum.Font.GothamBold, 12, C_TEXT)
+
+					local matRow = makeFrame(row, "Mats", UDim2.new(0, 260, 0, 20), UDim2.new(0, 8, 0, 24), C_CARD, 0)
+					matRow.BackgroundTransparency = 1
+					local ml = Instance.new("UIListLayout")
+					ml.FillDirection = Enum.FillDirection.Horizontal
+					ml.SortOrder = Enum.SortOrder.LayoutOrder
+					ml.Padding = UDim.new(0, 3)
+					ml.Parent = matRow
+
+					for mIdx = 1, #def.AllowedMaterials do
+						local mid: Types.MaterialId = def.AllowedMaterials[mIdx]
+						local mp = makeBtn(
+							matRow,
+							string.sub(matName(mid), 1, 5),
+							UDim2.new(0, 46, 0, 18),
+							UDim2.new(0, 0, 0, 0),
+							if curMat == mid then C_ACCENT else C_SURFACE,
+							C_TEXT,
+							10,
+							4
+						)
+						mp.LayoutOrder = mIdx
+						mp.MouseButton1Click:Connect(function()
+							chosenBlockMat[cid] = mid
+							renderBagContent()
+						end)
+					end
+
+					local placeBtn = makeBtn(row, "[Place]", UDim2.new(0, 62, 0, 26), UDim2.new(1, -126, 0.5, -13), C_GREEN, C_TEXT, 11, 5)
+					placeBtn.MouseButton1Click:Connect(function()
+						ClientState.SetSelectedBlock(cid, curMat)
+						ClientState.SetMode("Place")
+					end)
+
+					local pinBtn = makeBtn(row, "[Pin]", UDim2.new(0, 52, 0, 26), UDim2.new(1, -58, 0.5, -13), C_BTN, C_GOLD, 11, 5)
+					pinBtn.MouseButton1Click:Connect(function()
+						openPinPicker({
+							Kind = "Block",
+							Id = cid,
+							Label = SHORT_BLOCKS[cid] or def.DisplayName,
+							MaterialId = curMat,
+						})
+					end)
+				end
 			end
 		end
 
-		if alreadyOwnedTool then
-			card.ActionButton.Text = "Owned"
-			card.ActionButton.BackgroundColor3 = COLOR_OWNED
-			card.ActionButton.TextColor3 = COLOR_TEXT_MUTED
-			card.ActionButton.AutoButtonColor = false
-		elseif canAfford then
-			card.ActionButton.Text = if recipe.Category == "Tool" then "Forge" else "Process"
-			card.ActionButton.BackgroundColor3 = COLOR_AFFORDABLE
-			card.ActionButton.TextColor3 = COLOR_TEXT_PRIMARY
-			card.ActionButton.AutoButtonColor = true
+		addBlockGroup("STRUCTURES", false)
+		addBlockGroup("CONSTRUCTS (UNITS)", true)
+		return
+	end
+
+	if tab == "Blueprints" then
+		local topRow = makeFrame(bagScroll, "BPTop", UDim2.new(1, -4, 0, 32), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+		topRow.LayoutOrder = 1
+		local newBpBtn = makeBtn(topRow, "[C] Save New BP", UDim2.new(0, 140, 0, 24), UDim2.new(0, 6, 0.5, -12), C_CYAN, C_BG, 11, 5)
+		newBpBtn.MouseButton1Click:Connect(function()
+			ClientState.SetMode("SaveBP")
+		end)
+
+		if #ClientState.Blueprints == 0 then
+			local empty = makeLabel(
+				bagScroll,
+				"No saved blueprints yet. Click [C] Save New BP and click any structure.",
+				UDim2.new(1, -8, 0, 28),
+				UDim2.new(0, 0, 0, 0),
+				Enum.Font.Gotham,
+				11,
+				C_MUTED
+			)
+			empty.LayoutOrder = 2
+			return
+		end
+
+		for i = 1, #ClientState.Blueprints do
+			local bp = ClientState.Blueprints[i]
+			local row = makeFrame(bagScroll, "BP_" .. bp.BlueprintId, UDim2.new(1, -4, 0, 48), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+			row.LayoutOrder = i + 1
+
+			makeLabel(
+				row,
+				string.format("%s (%d parts)", bp.Name, #bp.Parts),
+				UDim2.new(1, -186, 0, 20),
+				UDim2.new(0, 8, 0, 4),
+				Enum.Font.GothamBold,
+				12,
+				C_TEXT
+			)
+			makeLabel(
+				row,
+				blueprintCostSummary(bp),
+				UDim2.new(1, -186, 0, 16),
+				UDim2.new(0, 8, 0, 26),
+				Enum.Font.Gotham,
+				10,
+				C_MUTED
+			)
+
+			local stampBtn = makeBtn(row, "[Stamp]", UDim2.new(0, 58, 0, 26), UDim2.new(1, -174, 0.5, -13), C_GREEN, C_TEXT, 11, 5)
+			stampBtn.MouseButton1Click:Connect(function()
+				ClientState.SetSelectedBlueprint(bp.BlueprintId)
+				ClientState.SetMode("StampBP")
+			end)
+
+			local pinBtn = makeBtn(row, "[Pin]", UDim2.new(0, 48, 0, 26), UDim2.new(1, -112, 0.5, -13), C_BTN, C_GOLD, 11, 5)
+			pinBtn.MouseButton1Click:Connect(function()
+				openPinPicker({
+					Kind = "Blueprint",
+					Id = bp.BlueprintId,
+					Label = string.sub(bp.Name, 1, 6),
+					MaterialId = nil,
+				})
+			end)
+
+			local delBtn = makeBtn(row, "[Del]", UDim2.new(0, 50, 0, 26), UDim2.new(1, -58, 0.5, -13), C_DANGER, C_TEXT, 11, 5)
+			delBtn.MouseButton1Click:Connect(function()
+				task.spawn(function()
+					local ok, res = pcall(function()
+						return DeleteBlueprintRF:InvokeServer(bp.BlueprintId)
+					end)
+					if not ok then
+						ClientState.ShowToast("Delete blueprint failed.", true)
+					elseif typeof(res) == "table" then
+						local r = res :: Types.BlueprintActionResult
+						ClientState.ShowToast(r.Message, not r.Success)
+					end
+				end)
+			end)
+		end
+		return
+	end
+
+	-- Units Compartment
+	local topUnitBar = makeFrame(bagScroll, "UnitTopBar", UDim2.new(1, -4, 0, 34), UDim2.new(0, 0, 0, 0), C_CARD, 6)
+	topUnitBar.LayoutOrder = 1
+
+	local deployBtn = makeBtn(topUnitBar, "[Deploy Mode]", UDim2.new(0, 128, 0, 26), UDim2.new(0, 6, 0.5, -13), C_GOLD, C_BG, 12, 5)
+	deployBtn.MouseButton1Click:Connect(function()
+		ClientState.SetMode("UnitDeploy")
+	end)
+
+	makeLabel(
+		topUnitBar,
+		string.format("Deployed Units: %d / 6", #ClientState.Units),
+		UDim2.new(1, -148, 1, 0),
+		UDim2.new(0, 142, 0, 0),
+		Enum.Font.GothamMedium,
+		11,
+		C_MUTED
+	)
+
+	local order = 2
+	local selectedUnit: Types.UnitSnapshot? = nil
+
+	if #ClientState.Units == 0 then
+		order += 1
+		local empty = makeLabel(
+			bagScroll,
+			"No active units. Click [Deploy Mode] and click a build containing a Unit Core.",
+			UDim2.new(1, -8, 0, 28),
+			UDim2.new(0, 0, 0, 0),
+			Enum.Font.Gotham,
+			11,
+			C_MUTED
+		)
+		empty.LayoutOrder = order
+		return
+	end
+
+	for i = 1, #ClientState.Units do
+		local u = ClientState.Units[i]
+		if ClientState.SelectedUnitId == nil then
+			ClientState.SelectedUnitId = u.UnitId
+		end
+		local isSel = ClientState.SelectedUnitId == u.UnitId
+		if isSel then
+			selectedUnit = u
+		end
+
+		order += 1
+		local row = makeFrame(
+			bagScroll,
+			"Unit_" .. u.UnitId,
+			UDim2.new(1, -4, 0, 50),
+			UDim2.new(0, 0, 0, 0),
+			if isSel then Color3.fromRGB(34, 62, 50) else C_CARD,
+			6
+		)
+		row.LayoutOrder = order
+		if isSel then
+			stroke(row, C_GREEN, 1.2)
+		end
+
+		local selOverlay = makeBtn(row, "", UDim2.new(1, -196, 1, 0), UDim2.new(0, 0, 0, 0), C_CARD, C_TEXT, 11, 0)
+		selOverlay.BackgroundTransparency = 1
+		selOverlay.MouseButton1Click:Connect(function()
+			ClientState.SetSelectedUnit(u.UnitId)
+			renderBagContent()
+		end)
+
+		makeLabel(
+			row,
+			string.format(
+				"%s  (Spd %.1f | Cargo %d/%d kg)",
+				u.Name,
+				u.Stats.MaxMoveSpeed,
+				math.floor(u.Stats.CargoWeight + 0.5),
+				math.floor(u.Stats.CargoCapacity + 0.5)
+			),
+			UDim2.new(1, -198, 0, 20),
+			UDim2.new(0, 8, 0, 5),
+			Enum.Font.GothamBold,
+			11,
+			C_TEXT
+		)
+		makeLabel(row, u.Stats.StatusNote, UDim2.new(1, -198, 0, 16), UDim2.new(0, 8, 0, 27), Enum.Font.Gotham, 10, C_MUTED)
+
+		local moveBtn = makeBtn(row, "[Move]", UDim2.new(0, 56, 0, 26), UDim2.new(1, -184, 0.5, -13), C_GREEN, C_TEXT, 11, 5)
+		moveBtn.MouseButton1Click:Connect(function()
+			ClientState.SetSelectedUnit(u.UnitId)
+			ClientState.SetMode("UnitMove")
+		end)
+
+		local pinBtn = makeBtn(row, "[Pin]", UDim2.new(0, 48, 0, 26), UDim2.new(1, -124, 0.5, -13), C_BTN, C_GOLD, 11, 5)
+		pinBtn.MouseButton1Click:Connect(function()
+			openPinPicker({
+				Kind = "Unit",
+				Id = u.UnitId,
+				Label = string.sub(u.Name, 1, 6),
+				MaterialId = nil,
+			})
+		end)
+
+		local recallBtn = makeBtn(row, "[Recall]", UDim2.new(0, 66, 0, 26), UDim2.new(1, -72, 0.5, -13), C_DANGER, C_TEXT, 11, 5)
+		recallBtn.MouseButton1Click:Connect(function()
+			task.spawn(function()
+				local ok, res = pcall(function()
+					return RecallUnitRF:InvokeServer(u.UnitId)
+				end)
+				if not ok then
+					ClientState.ShowToast("Recall failed.", true)
+				elseif typeof(res) == "table" then
+					local r = res :: Types.UnitActionResult
+					ClientState.ShowToast(r.Message, not r.Success)
+				end
+			end)
+		end)
+	end
+
+	-- Compact Cargo Transfer Section
+	if selectedUnit ~= nil then
+		local unitSnap = selectedUnit
+		order += 1
+		local cargoHdr = makeLabel(
+			bagScroll,
+			string.format("CARGO TRANSFER — %s (Bag / Unit, within 28 studs)", unitSnap.Name),
+			UDim2.new(1, -4, 0, 18),
+			UDim2.new(0, 0, 0, 0),
+			Enum.Font.GothamBold,
+			11,
+			C_GOLD
+		)
+		cargoHdr.LayoutOrder = order
+
+		for m = 1, #ALL_MATERIALS do
+			local mid: Types.MaterialId = ALL_MATERIALS[m]
+			order += 1
+			local cRow = makeFrame(bagScroll, "Cargo_" .. mid, UDim2.new(1, -4, 0, 28), UDim2.new(0, 0, 0, 0), C_CARD, 5)
+			cRow.LayoutOrder = order
+
+			makeLabel(cRow, matName(mid), UDim2.new(0, 110, 1, 0), UDim2.new(0, 8, 0, 0), Enum.Font.GothamMedium, 11, C_TEXT)
+			makeLabel(
+				cRow,
+				string.format("%d / %d", invCount(mid), unitSnap.Cargo[mid] or 0),
+				UDim2.new(0, 74, 1, 0),
+				UDim2.new(0, 122, 0, 0),
+				Enum.Font.Gotham,
+				11,
+				C_MUTED,
+				Enum.TextXAlignment.Center
+			)
+
+			local function addTransferBtn(lbl: string, xOff: number, dir: "Deposit" | "Withdraw", amt: number)
+				local tb = makeBtn(cRow, lbl, UDim2.new(0, 34, 0, 20), UDim2.new(1, xOff, 0.5, -10), C_BTN, C_TEXT, 10, 4)
+				tb.MouseButton1Click:Connect(function()
+					task.spawn(function()
+						local ok, res = pcall(function()
+							return TransferUnitCargoRF:InvokeServer({
+								UnitId = unitSnap.UnitId,
+								Direction = dir,
+								MaterialId = mid,
+								Amount = amt,
+							})
+						end)
+						if not ok then
+							ClientState.ShowToast("Cargo transfer failed.", true)
+						elseif typeof(res) == "table" then
+							local r = res :: Types.UnitActionResult
+							ClientState.ShowToast(r.Message, not r.Success)
+						end
+					end)
+				end)
+			end
+
+			addTransferBtn("-5", -154, "Withdraw", 5)
+			addTransferBtn("-1", -116, "Withdraw", 1)
+			addTransferBtn("+1", -78, "Deposit", 1)
+			addTransferBtn("+5", -40, "Deposit", 5)
+		end
+	end
+end
+
+local function refreshAll()
+	renderWeightPill()
+	renderHotbar()
+	renderMiniPill()
+	renderBagContent()
+	if isWorkshopOpen then
+		rebuildWorkshop()
+	end
+end
+
+--------------------------------------------------------------------------------
+-- 8. INPUT & EVENT BINDINGS (Letter-First, NO Tab, NO Esc)
+--------------------------------------------------------------------------------
+UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+	if gameProcessed or UserInputService:GetFocusedTextBox() ~= nil then
+		return
+	end
+
+	for idx = 1, #DIGIT_KEYS do
+		if input.KeyCode == DIGIT_KEYS[idx] then
+			activateSlot(idx)
+			return
+		end
+	end
+
+	if input.KeyCode == Enum.KeyCode.I then
+		ClientState.SetBagOpen(not ClientState.BagOpen, nil)
+	elseif input.KeyCode == Enum.KeyCode.B then
+		if ClientState.BagOpen and ClientState.BagTab == "Blocks" then
+			ClientState.SetBagOpen(false, nil)
 		else
-			card.ActionButton.Text = if recipe.Category == "Tool" then "Forge" else "Process"
-			card.ActionButton.BackgroundColor3 = COLOR_UNAVAILABLE
-			card.ActionButton.TextColor3 = COLOR_TEXT_MUTED
-			card.ActionButton.AutoButtonColor = false
+			ClientState.SetBagOpen(true, "Blocks")
+		end
+	elseif input.KeyCode == Enum.KeyCode.N then
+		if ClientState.BagOpen and ClientState.BagTab == "Blueprints" then
+			ClientState.SetBagOpen(false, nil)
+		else
+			ClientState.SetBagOpen(true, "Blueprints")
+		end
+	elseif input.KeyCode == Enum.KeyCode.U then
+		if ClientState.BagOpen and ClientState.BagTab == "Units" then
+			ClientState.SetBagOpen(false, nil)
+		else
+			ClientState.SetBagOpen(true, "Units")
+		end
+	elseif input.KeyCode == Enum.KeyCode.X then
+		if isWorkshopOpen then
+			isWorkshopOpen = false
+			workshopModal.Visible = false
+		elseif ClientState.BagOpen then
+			ClientState.SetBagOpen(false, nil)
+		elseif ClientState.Mode ~= "None" then
+			ClientState.SetMode("None")
 		end
 	end
-end
+end)
 
-local function requestEquipTool(toolId: Types.ToolId): ()
-	local snapshot = currentSnapshot
-	if snapshot ~= nil then
-		local ownedFlag: boolean? = snapshot.OwnedTools[toolId]
-		if ownedFlag ~= true then
-			return
+ClientState.OnChanged(function(eventName: string)
+	if eventName == "Toast" then
+		local t = ClientState.LastToast
+		if t ~= nil then
+			showToastBanner(t.Message, t.IsError)
 		end
-		if snapshot.EquippedTool == toolId then
-			return
-		end
-	end
-
-	if isActionInFlight then
 		return
 	end
-	isActionInFlight = true
-
-	local ok, result = pcall(function(): Types.ActionResult?
-		local res: Types.ActionResult? = EquipToolRemote:InvokeServer(toolId)
-		return res
-	end)
-
-	isActionInFlight = false
-
-	if ok and result ~= nil then
-		showToast(result.Message)
-	elseif not ok then
-		showToast("Could not equip tool.")
-	end
-end
-
-local function requestProcessRecipe(recipeId: Types.RecipeId): ()
-	if isActionInFlight then
-		return
-	end
-	isActionInFlight = true
-
-	local ok, result = pcall(function(): Types.ActionResult?
-		local res: Types.ActionResult? = ProcessRecipeRemote:InvokeServer(recipeId)
-		return res
-	end)
-
-	isActionInFlight = false
-
-	-- Server already fires ToastNotification on success; surface failure reasons locally.
-	if ok and result ~= nil then
-		if not result.Success then
-			showToast(result.Message)
-		end
-	elseif not ok then
-		showToast("Workshop request failed.")
-	end
-end
-
--- Populate Bottom-Left Tool Hotbar chips.
-for i = 1, #TOOL_ORDER do
-	local toolId: Types.ToolId = TOOL_ORDER[i]
-	local toolDef = EconomyCatalog.Tools[toolId]
-
-	local button = Instance.new("TextButton")
-	button.Name = `ToolChip_{toolId}`
-	button.LayoutOrder = i
-	button.Size = UDim2.new(0, 0, 0, 32)
-	button.AutomaticSize = Enum.AutomaticSize.X
-	button.BackgroundColor3 = COLOR_BG_PANEL
-	button.BorderSizePixel = 0
-	button.Font = Enum.Font.GothamBold
-	button.Text = `[{i}] {toolDef.DisplayName}`
-	button.TextColor3 = COLOR_TEXT_PRIMARY
-	button.TextSize = 12
-	button.Visible = (toolId == "BareHands")
-	button.Parent = toolHotbar
-	addCorner(button, 6)
-
-	local chipPadding = Instance.new("UIPadding")
-	chipPadding.PaddingLeft = UDim.new(0, 10)
-	chipPadding.PaddingRight = UDim.new(0, 10)
-	chipPadding.Parent = button
-
-	local stroke = addStroke(button, COLOR_STROKE, 1)
-
-	button.Activated:Connect(function()
-		requestEquipTool(toolId)
-	end)
-
-	toolChips[toolId] = {
-		Button = button,
-		Stroke = stroke,
-	}
-end
-
--- Populate Workshop & Forge Recipe Cards.
-for i = 1, #RECIPE_ORDER do
-	local recipeId: Types.RecipeId = RECIPE_ORDER[i]
-	local recipe = EconomyCatalog.Recipes[recipeId]
-	local targetScroll = if recipe.Category == "Process" then processList else toolList
-
-	local card = Instance.new("Frame")
-	card.Name = `Recipe_{recipeId}`
-	card.LayoutOrder = i
-	card.Size = UDim2.new(1, -6, 0, 78)
-	card.BackgroundColor3 = COLOR_BG_CARD
-	card.BorderSizePixel = 0
-	card.ZIndex = 24
-	card.Parent = targetScroll
-	addCorner(card, 8)
-	addStroke(card, COLOR_STROKE, 1)
-
-	local title = Instance.new("TextLabel")
-	title.Name = "RecipeTitle"
-	title.Position = UDim2.new(0, 10, 0, 8)
-	title.Size = UDim2.new(1, -96, 0, 18)
-	title.BackgroundTransparency = 1
-	title.Font = Enum.Font.GothamBold
-	title.Text = recipe.DisplayName
-	title.TextColor3 = COLOR_TEXT_PRIMARY
-	title.TextSize = 13
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.ZIndex = 25
-	title.Parent = card
-
-	local outputLabel = Instance.new("TextLabel")
-	outputLabel.Name = "OutputLabel"
-	outputLabel.Position = UDim2.new(0, 10, 0, 28)
-	outputLabel.Size = UDim2.new(1, -96, 0, 16)
-	outputLabel.BackgroundTransparency = 1
-	outputLabel.Font = Enum.Font.GothamMedium
-	outputLabel.Text = formatRecipeOutput(recipe)
-	outputLabel.TextColor3 = COLOR_EQUIPPED_STROKE
-	outputLabel.TextSize = 11
-	outputLabel.TextXAlignment = Enum.TextXAlignment.Left
-	outputLabel.ZIndex = 25
-	outputLabel.Parent = card
-
-	local costLabel = Instance.new("TextLabel")
-	costLabel.Name = "CostLabel"
-	costLabel.Position = UDim2.new(0, 10, 0, 48)
-	costLabel.Size = UDim2.new(1, -96, 0, 22)
-	costLabel.BackgroundTransparency = 1
-	costLabel.Font = Enum.Font.Gotham
-	costLabel.Text = ""
-	costLabel.TextColor3 = COLOR_TEXT_MUTED
-	costLabel.TextSize = 11
-	costLabel.TextWrapped = true
-	costLabel.TextXAlignment = Enum.TextXAlignment.Left
-	costLabel.ZIndex = 25
-	costLabel.Parent = card
-
-	local actionButton = Instance.new("TextButton")
-	actionButton.Name = "ActionButton"
-	actionButton.AnchorPoint = Vector2.new(1, 0.5)
-	actionButton.Position = UDim2.new(1, -10, 0.5, 0)
-	actionButton.Size = UDim2.new(0, 74, 0, 32)
-	actionButton.BackgroundColor3 = COLOR_UNAVAILABLE
-	actionButton.BorderSizePixel = 0
-	actionButton.Font = Enum.Font.GothamBold
-	actionButton.Text = if recipe.Category == "Tool" then "Forge" else "Process"
-	actionButton.TextColor3 = COLOR_TEXT_MUTED
-	actionButton.TextSize = 12
-	actionButton.ZIndex = 25
-	actionButton.Parent = card
-	addCorner(actionButton, 6)
-
-	actionButton.Activated:Connect(function()
-		requestProcessRecipe(recipeId)
-	end)
-
-	table.insert(recipeCards, {
-		Recipe = recipe,
-		CostLabel = costLabel,
-		ActionButton = actionButton,
-	})
-end
-
--- === Event & Input Bindings ===
-closeButton.Activated:Connect(function()
-	workshopOverlay.Visible = false
+	refreshAll()
 end)
 
-OpenWorkshopUIRemote.OnClientEvent:Connect(function()
-	workshopOverlay.Visible = true
-end)
-
-EconomyUpdatedRemote.OnClientEvent:Connect(function(snapshot: Types.PlayerEconomySnapshot)
-	renderHUD(snapshot)
-end)
-
-ToastNotificationRemote.OnClientEvent:Connect(function(rawMessage: unknown)
-	if typeof(rawMessage) == "string" then
-		showToast(rawMessage)
+EconomyUpdatedRE.OnClientEvent:Connect(function(rawSnap: unknown)
+	if typeof(rawSnap) == "table" then
+		ClientState.SetEconomy(rawSnap :: Types.PlayerEconomySnapshot)
 	end
 end)
 
-UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEvent: boolean)
-	if input.KeyCode == Enum.KeyCode.Escape and workshopOverlay.Visible then
-		workshopOverlay.Visible = false
-		return
-	end
-
-	if gameProcessedEvent then
-		return
-	end
-
-	local slotIndex: number? = HOTKEY_SLOTS[input.KeyCode]
-	if slotIndex ~= nil and slotIndex >= 1 and slotIndex <= #TOOL_ORDER then
-		local toolId: Types.ToolId = TOOL_ORDER[slotIndex]
-		requestEquipTool(toolId)
+ToastNotificationRE.OnClientEvent:Connect(function(rawMsg: unknown)
+	if typeof(rawMsg) == "string" then
+		ClientState.ShowToast(rawMsg, false)
 	end
 end)
 
--- === Initial Server Snapshot Hydration ===
+OpenWorkshopUIRE.OnClientEvent:Connect(function()
+	ClientState.SetBagOpen(false, nil)
+	ClientState.SetMode("None")
+	isWorkshopOpen = true
+	workshopModal.Visible = true
+	rebuildWorkshop()
+end)
+
 task.spawn(function()
-	local ok, initialSnapshot = pcall(function(): Types.PlayerEconomySnapshot?
-		local res: Types.PlayerEconomySnapshot? = GetEconomySnapshotRemote:InvokeServer()
-		return res
+	local ok, res = pcall(function()
+		return GetEconomySnapshotRF:InvokeServer()
 	end)
-	if ok and initialSnapshot ~= nil then
-		renderHUD(initialSnapshot)
+	if ok and typeof(res) == "table" then
+		ClientState.SetEconomy(res :: Types.PlayerEconomySnapshot)
+	else
+		refreshAll()
 	end
 end)
+
+print("[War-Ever] EconomyHUD 0.5.5 active")
